@@ -599,7 +599,8 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     final h = k.h.clamp(24.0, math.max(24.0, size.height));
     final left = (k.x * size.width).clamp(0.0, math.max(0.0, size.width - w));
     final top = (k.y * size.height).clamp(0.0, math.max(0.0, size.height - h));
-    return Rect.fromLTWH(left, top, w, h);
+    return Rect.fromLTWH(
+        left.toDouble(), top.toDouble(), w.toDouble(), h.toDouble());
   }
 
   Widget _face(JkKey k, {required bool active}) {
@@ -791,8 +792,8 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
         .clamp(0.0, math.max(0.0, size.height - _switchSize));
     final on = _visible || _editing;
     return Positioned(
-      left: left,
-      top: top,
+      left: left.toDouble(),
+      top: top.toDouble(),
       width: _switchSize,
       height: _switchSize,
       child: GestureDetector(
