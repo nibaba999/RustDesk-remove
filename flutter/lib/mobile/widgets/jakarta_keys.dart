@@ -240,15 +240,24 @@ class JkSender {
   void keyTap(JkKey k) {
     if (!_allowed) return;
     final mods = k.mods;
-    for (final m in mods) {
-      _modDown(m);
+    if (k.key.isEmpty) {
+      // Modifier-only key: tap it down and up.
+      for (final m in mods) {
+        _modDown(m);
+      }
+      for (final m in mods.reversed) {
+        _modUp(m);
+      }
+      return;
     }
-    if (k.key.isNotEmpty) {
-      _raw(k.key, down: true, press: true, mods: mods);
-    }
-    for (final m in mods.reversed) {
-      _modUp(m);
-    }
+    // One press event carrying the modifiers as flags, as RustDesk's own
+    // soft keys do. Also sending separate modifier down/up events around it
+    // made the remote run the shortcut twice (e.g. ⌘V pasted twice).
+    // Modifiers already held by a hold/toggle key stay down on their own.
+    _raw(k.key, down: true, press: true, mods: [
+      ...mods,
+      ..._modCount.keys.where((m) => !mods.contains(m)),
+    ]);
   }
 
   void keyDown(JkKey k) {
@@ -655,11 +664,14 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () => _openEditor(k),
+              // Accumulate from the key's current position, not from `r`:
+              // several pan updates can arrive before the next rebuild.
               onPanUpdate: (d) => setState(() {
-                k.x = ((r.left + d.delta.dx) / size.width)
-                    .clamp(0.0, 1.0 - r.width / size.width);
-                k.y = ((r.top + d.delta.dy) / size.height)
-                    .clamp(0.0, 1.0 - r.height / size.height);
+                final cur = _rectOf(k, size);
+                k.x = ((cur.left + d.delta.dx) / size.width)
+                    .clamp(0.0, 1.0 - cur.width / size.width);
+                k.y = ((cur.top + d.delta.dy) / size.height)
+                    .clamp(0.0, 1.0 - cur.height / size.height);
               }),
               onPanEnd: (_) => _save(),
               child: DecoratedBox(
@@ -672,12 +684,13 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
               ),
             ),
           ),
-          // Resize handle.
+          // Resize handle. Kept inside the key's bounds: Flutter does not
+          // deliver touches to the part of a child outside its parent.
           Positioned(
-            right: -12,
-            bottom: -12,
-            width: 24,
-            height: 24,
+            right: 0,
+            bottom: 0,
+            width: 26,
+            height: 26,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onPanUpdate: (d) => setState(() {
@@ -877,7 +890,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
 
   void _addKey() {
     final k = JkKey(
-        id: _newId(), label: 'Esc', key: 'VK_ESCAPE', x: 0.4, y: 0.35);
+        id: _newId(), label: '新按键', key: 'VK_ESCAPE', x: 0.4, y: 0.35);
     setState(() => _keys.add(k));
     _save();
     _openEditor(k);
