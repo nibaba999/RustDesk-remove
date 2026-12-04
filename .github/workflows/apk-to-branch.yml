@@ -1,0 +1,32 @@
+name: Copy APK to branch
+
+# Copies the APK of a release onto the `apk-out` branch so it can be pulled
+# with plain git (the repo is private; release downloads need a login).
+# Trigger: push a branch named apk-request/<tag>, e.g. apk-request/v1.4.9-j3-android.
+
+on:
+  push:
+    branches:
+      - "apk-request/**"
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download and commit
+        run: |
+          tag="${GITHUB_REF_NAME#apk-request/}"
+          mkdir out && cd out
+          gh release download "$tag" --pattern '*.apk'
+          ls -l
+          git init -q -b apk-out
+          git config user.name ci; git config user.email ci@localhost
+          git add . && git commit -qm "APK from $tag"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" apk-out
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" --delete "$GITHUB_REF_NAME"
