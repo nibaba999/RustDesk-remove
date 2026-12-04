@@ -1,0 +1,39 @@
+name: Jakarta build
+
+# Builds this fork for Android (arm64), Windows (x64) and macOS (Apple silicon)
+# and publishes the packages to a pre-release named after the tag.
+#
+# - Push a tag like v1.4.9-j1 to build all three platforms, or a tag
+#   containing "-android" (v1.4.9-j1-android) to build only the APK.
+# - Or run it by hand and choose which platforms to build, e.g. "android"
+#   only while iterating on the mobile UI (macOS runners cost 10x minutes).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Comma-separated: android,windows,macos"
+        required: true
+        default: "android"
+        type: string
+      tag:
+        description: "Release to upload to"
+        required: true
+        default: "dev"
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: ${{ inputs.tag || github.ref_name }}
+      platforms: ${{ inputs.platforms || (contains(github.ref_name, '-android') && 'android' || 'android,windows,macos') }}

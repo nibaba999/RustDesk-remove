@@ -939,6 +939,11 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
 }
 
 pub fn check_software_update() {
+    // This fork is not published through the official release feed; an
+    // official "update" would replace it with stock RustDesk.
+    if true {
+        return;
+    }
     if is_custom_client() {
         return;
     }
