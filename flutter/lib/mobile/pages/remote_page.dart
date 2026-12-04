@@ -24,6 +24,7 @@ import '../../models/platform_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/jakarta_keys.dart';
 
 final initText = '1' * 1024;
 
@@ -517,12 +518,27 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               }
                               return Container(
                                 color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
+                                child: Stack(children: [
+                                  Positioned.fill(
+                                    child: inputModel.isPhysicalMouse.value
+                                        ? getBodyForMobile()
+                                        : RawTouchGestureDetectorRegion(
+                                            child: getBodyForMobile(),
+                                            ffi: gFFI,
+                                          ),
+                                  ),
+                                  // Jakarta: on-screen keys sit above the
+                                  // touch region, so touches on a key never
+                                  // reach the remote as clicks.
+                                  if (gFFI.ffiModel.pi.isSet.isTrue &&
+                                      !gFFI.ffiModel.isPeerAndroid &&
+                                      !gFFI.ffiModel.viewOnly &&
+                                      gFFI.ffiModel.keyboard)
+                                    Positioned.fill(
+                                      child: JakartaKeysOverlay(
+                                          ffi: gFFI, peerId: widget.id),
+                                    ),
+                                ]),
                               );
                             }),
                           ),
