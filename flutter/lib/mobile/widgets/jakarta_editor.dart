@@ -161,6 +161,7 @@ extension _JkEditor on _JakartaKeysOverlayState {
                           showCheckmark: false,
                           visualDensity: VisualDensity.compact,
                           selected: e.key == c.key &&
+                              e.aux.isEmpty &&
                               e.ctrl == c.ctrl &&
                               e.shift == c.shift &&
                               e.alt == c.alt &&
@@ -169,6 +170,7 @@ extension _JkEditor on _JakartaKeysOverlayState {
                             final wasPreset = e.label.isEmpty ||
                                 combos.any((x) => x.name == e.label);
                             e.key = c.key;
+                            e.aux = [];
                             e.ctrl = c.ctrl;
                             e.shift = c.shift;
                             e.alt = c.alt;
@@ -183,49 +185,115 @@ extension _JkEditor on _JakartaKeysOverlayState {
                           }),
                         ),
                     ])));
+                final combo = e.auxAll;
+                final full = e.comboSize >= kJkMaxComboKeys;
+                Widget slot(String text,
+                        {required VoidCallback onTap,
+                        VoidCallback? onDelete,
+                        bool main = false}) =>
+                    InputChip(
+                      label: Text(text,
+                          style: TextStyle(
+                              fontWeight:
+                                  main ? FontWeight.bold : FontWeight.normal)),
+                      backgroundColor:
+                          main ? const Color(0xFF2E4A6E) : null,
+                      visualDensity: VisualDensity.compact,
+                      onPressed: onTap,
+                      onDeleted: onDelete,
+                    );
+                const plus = Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 2),
+                    child: Text('+',
+                        style: TextStyle(color: Colors.white54, fontSize: 16)));
                 sections.add(_section(
-                    '自定义按键',
+                    '自定义组合键（辅键 + 主键，最多 $kJkMaxComboKeys 个键）',
                     Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Wrap(
+                              spacing: 4,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                for (var i = 0; i < combo.length; i++) ...[
+                                  slot('辅键${i + 1}：${jkKeyName(combo[i], mac)}',
+                                      onTap: () async {
+                                    final v = await _pickKey(ctx,
+                                        title: '更换辅键${i + 1}',
+                                        current: combo[i],
+                                        taken: {...combo, e.key}..remove(combo[i]));
+                                    if (v != null && v.isNotEmpty) {
+                                      upd(() {
+                                        final l = e.auxAll;
+                                        l[i] = v;
+                                        e.auxAll = l;
+                                        e.icon = '';
+                                      });
+                                    }
+                                  }, onDelete: () => upd(() {
+                                        final l = e.auxAll..removeAt(i);
+                                        e.auxAll = l;
+                                        e.icon = '';
+                                      })),
+                                  plus,
+                                ],
+                                slot(
+                                    e.key.isEmpty
+                                        ? '主键：（无）'
+                                        : '主键：${jkKeyName(e.key, mac)}',
+                                    main: true, onTap: () async {
+                                  final v = await _pickKey(ctx,
+                                      title: '选择主键',
+                                      current: e.key,
+                                      allowNone: true,
+                                      taken: combo.toSet());
+                                  if (v != null) {
+                                    upd(() {
+                                      e.key = v;
+                                      e.auxAll = e.auxAll;
+                                      e.icon = '';
+                                    });
+                                  }
+                                }),
+                              ]),
+                          const SizedBox(height: 8),
                           Row(children: [
-                            const Text('主键  '),
-                            OutlinedButton(
-                              onPressed: () async {
-                                final v = await _pickMainKey(ctx, e.key);
-                                if (v != null) {
-                                  upd(() {
-                                    e.key = v;
-                                    e.icon = '';
-                                  });
-                                }
-                              },
-                              child: Text(e.key.isEmpty
-                                  ? '（仅修饰键）'
-                                  : e.mainName),
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.add, size: 18),
+                              label: Text(full
+                                  ? '已满 $kJkMaxComboKeys 个键'
+                                  : '添加辅键'),
+                              onPressed: full
+                                  ? null
+                                  : () async {
+                                      final v = await _pickKey(ctx,
+                                          title: '添加辅键',
+                                          current: '',
+                                          taken: {...combo, e.key});
+                                      if (v != null && v.isNotEmpty) {
+                                        upd(() {
+                                          e.auxAll = [...e.auxAll, v];
+                                          e.icon = '';
+                                        });
+                                      }
+                                    },
                             ),
-                          ]),
-                          const SizedBox(height: 6),
-                          Wrap(spacing: 6, runSpacing: 6, children: [
-                            FilterChip(
-                                label: Text(mac ? '⌃ Control' : 'Ctrl'),
-                                selected: e.ctrl,
-                                onSelected: (v) => upd(() => e.ctrl = v)),
-                            FilterChip(
-                                label: Text(mac ? '⌥ Option' : 'Alt'),
-                                selected: e.alt,
-                                onSelected: (v) => upd(() => e.alt = v)),
-                            FilterChip(
-                                label: Text(mac ? '⇧ Shift' : 'Shift'),
-                                selected: e.shift,
-                                onSelected: (v) => upd(() => e.shift = v)),
-                            FilterChip(
-                                label: Text(mac ? '⌘ Command' : 'Win'),
-                                selected: e.meta,
-                                onSelected: (v) => upd(() => e.meta = v)),
+                            const SizedBox(width: 8),
+                            if (combo.isNotEmpty || e.key.isNotEmpty)
+                              TextButton(
+                                onPressed: () => upd(() {
+                                  e.auxAll = [];
+                                  e.key = '';
+                                  e.icon = '';
+                                }),
+                                child: const Text('清空'),
+                              ),
                           ]),
                           const SizedBox(height: 4),
-                          Text('当前：${e.describe(mac)}',
+                          Text(
+                              '当前：${e.describe(mac)}（共 ${e.comboSize} 个键）\n'
+                              '按下时：辅键依次按住 → 按主键 → 倒序松开。点键名可更换，点 × 删除。',
                               style: const TextStyle(
                                   color: Colors.white60, fontSize: 12)),
                         ])));
@@ -534,56 +602,76 @@ extension _JkEditor on _JakartaKeysOverlayState {
     }
   }
 
-  /// Grid of keys to pick the main key from. Returns null when cancelled.
-  Future<String?> _pickMainKey(BuildContext ctx, String current) {
-    final groups = <(String, List<MapEntry<String, String>>)>[
-      ('常用与方向', kJkMainKeys.sublist(0, 16)),
-      ('字母', kJkMainKeys.where((e) => RegExp(r'^VK_[A-Z]$').hasMatch(e.key)).toList()),
-      ('数字', kJkMainKeys.where((e) => RegExp(r'^VK_[0-9]$').hasMatch(e.key)).toList()),
-      ('功能键', kJkMainKeys.where((e) => RegExp(r'^VK_F[0-9]+$').hasMatch(e.key)).toList()),
-    ];
-    return showDialog<String>(
+  /// Tabbed picker over every key. Returns the chosen code ('' = none when
+  /// [allowNone]), or null when cancelled. Keys in [taken] are already in the
+  /// combination and can't be picked again.
+  Future<String?> _pickKey(BuildContext ctx,
+      {required String title,
+      required String current,
+      bool allowNone = false,
+      Set<String> taken = const {}}) {
+    final mac = _isMac;
+    return showModalBottomSheet<String>(
       context: ctx,
-      builder: (dctx) => Theme(
-        data: _jkDarkTheme(dctx),
-        child: AlertDialog(
-          backgroundColor: const Color(0xFF1F2328),
-          title: const Text('选择主键'),
-          contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (final g in groups) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10, bottom: 6),
-                      child: Text(g.$1,
-                          style: const TextStyle(
-                              color: Colors.white70, fontSize: 12)),
-                    ),
-                    Wrap(spacing: 6, runSpacing: 6, children: [
-                      for (final k in g.$2)
-                        ChoiceChip(
-                          label: Text(k.value),
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
-                          selected: k.key == current,
-                          onSelected: (_) => Navigator.pop(dctx, k.key),
-                        ),
-                    ]),
-                  ],
-                ],
-              ),
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: const Color(0xFF1F2328),
+      builder: (sctx) {
+        final h = MediaQuery.of(sctx).size.height;
+        return Theme(
+          data: _jkDarkTheme(sctx),
+          child: DefaultTabController(
+            length: kJkKeyGroups.length,
+            child: SizedBox(
+              height: math.min(h * 0.9, 460),
+              child: Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 0),
+                  child: Row(children: [
+                    Expanded(
+                        child: Text(title,
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold))),
+                    if (allowNone)
+                      TextButton(
+                          onPressed: () => Navigator.pop(sctx, ''),
+                          child: const Text('不要主键')),
+                    TextButton(
+                        onPressed: () => Navigator.pop(sctx),
+                        child: const Text('取消')),
+                  ]),
+                ),
+                TabBar(
+                  isScrollable: true,
+                  tabAlignment: TabAlignment.start,
+                  tabs: [for (final g in kJkKeyGroups) Tab(text: g.$1)],
+                ),
+                Expanded(
+                  child: TabBarView(children: [
+                    for (final g in kJkKeyGroups)
+                      SingleChildScrollView(
+                        padding: const EdgeInsets.all(12),
+                        child: Wrap(spacing: 6, runSpacing: 6, children: [
+                          for (final k in g.$2)
+                            ChoiceChip(
+                              label: Text(jkKeyName(k.key, mac)),
+                              showCheckmark: false,
+                              visualDensity: VisualDensity.compact,
+                              selected: k.key == current,
+                              onSelected: taken.contains(k.key) &&
+                                      k.key != current
+                                  ? null
+                                  : (_) => Navigator.pop(sctx, k.key),
+                            ),
+                        ]),
+                      ),
+                  ]),
+                ),
+              ]),
             ),
           ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(dctx), child: const Text('取消')),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 

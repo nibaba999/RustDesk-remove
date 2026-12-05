@@ -51,6 +51,7 @@ bool jkIsPhone() {
 }
 
 const kJkAutoLandscape = 'jk-auto-landscape';
+const kJkLockView = 'jk-lock-view';
 
 void jkSessionOrientation(bool inSession) {
   if (!isAndroid && !isIOS) return;
@@ -123,6 +124,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     jkSessionOrientation(true);
+    CanvasModel.jkLockView =
+        bind.mainGetLocalOption(key: kJkLockView) != 'N';
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -145,6 +148,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         .changeCurrentKey(MessageKey(widget.id, ChatModel.clientModeID));
     _blockableOverlayState.applyFfi(gFFI);
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (CanvasModel.jkLockView) {
+        // Whole screen visible, centred, no panning.
+        bind
+            .sessionSetViewStyle(
+                sessionId: sessionId, value: kRemoteViewStyleAdaptive)
+            .then((_) => gFFI.canvasModel.updateViewStyle());
+      }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {

@@ -159,6 +159,7 @@ String? jkAutoIcon(JkKey k, {required bool mac, required bool touchMode}) {
     case JkType.joystick:
       return null;
     case JkType.key:
+      if (k.aux.isNotEmpty) return _jkFallback(k, mac);
       return _jkForKey(k, mac) ?? _jkFallback(k, mac);
   }
 }
@@ -311,6 +312,7 @@ Widget jkIcon(String id, JkKey k, double size, Color color,
   final def = _jkIconById[id];
   if (id == 'cap') {
     glyph = k.mainName;
+    if (glyph.isEmpty && k.aux.isNotEmpty) glyph = jkKeyName(k.aux.last, false);
     if (glyph.isEmpty) glyph = '?';
   } else {
     glyph = def?.glyph;

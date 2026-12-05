@@ -2657,11 +2657,27 @@ class CanvasModel with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Jakarta: keep the remote image fitted and in place on phones (no
+  /// accidental pinch, never dragged off screen).
+  static bool jkLockView = true;
+
+  void _jkClampOffset() {
+    if (!isMobile || !jkLockView) return;
+    final dw = getDisplayWidth() * _scale;
+    final dh = getDisplayHeight() * _scale;
+    final w = size.width;
+    final h = size.height;
+    if (w <= 0 || h <= 0) return;
+    _x = dw <= w ? (w - dw) / 2 : _x.clamp(w - dw, 0.0);
+    _y = dh <= h ? (h - dh) / 2 : _y.clamp(h - dh, 0.0);
+  }
+
   panX(double dx) {
     _x += dx;
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
+    _jkClampOffset();
     notifyListeners();
   }
 
@@ -2679,6 +2695,7 @@ class CanvasModel with ChangeNotifier {
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
+    _jkClampOffset();
     notifyListeners();
   }
 
@@ -2701,6 +2718,7 @@ class CanvasModel with ChangeNotifier {
     if (isMobile) {
       isMobileCanvasChanged = true;
     }
+    _jkClampOffset();
     notifyListeners();
   }
 

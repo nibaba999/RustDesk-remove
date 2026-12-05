@@ -485,6 +485,7 @@ class _RawTouchGestureDetectorRegionState
       }
     } else {
       // mobile
+      if (CanvasModel.jkLockView) return; // Jakarta: fixed view
       ffi.canvasModel.updateScale(d.scale / _scale, d.focalPoint);
       _scale = d.scale;
       ffi.canvasModel.panX(d.focalPointDelta.dx);

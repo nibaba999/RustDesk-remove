@@ -21,7 +21,7 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
-import 'remote_page.dart' show kJkAutoLandscape;
+import 'remote_page.dart' show kJkAutoLandscape, kJkLockView;
 import 'scan_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
@@ -76,6 +76,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _ignoreBatteryOpt = false;
   var _jkAutoLandscape =
       bind.mainGetLocalOption(key: kJkAutoLandscape) != 'N';
+  var _jkLockView = bind.mainGetLocalOption(key: kJkLockView) != 'N';
   var _enableStartOnBoot = false;
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
@@ -737,6 +738,16 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               bind.mainSetLocalOption(
                   key: kJkAutoLandscape, value: v ? 'Y' : 'N');
               setState(() => _jkAutoLandscape = v);
+            },
+          ),
+          SettingsTile.switchTile(
+            title: const Text('固定远程画面'),
+            description: const Text('电脑画面完整显示并固定在屏幕中，不会跟着鼠标跑，也不会被双指误缩放'),
+            leading: const Icon(Icons.fit_screen),
+            initialValue: _jkLockView,
+            onToggle: (v) {
+              bind.mainSetLocalOption(key: kJkLockView, value: v ? 'Y' : 'N');
+              setState(() => _jkLockView = v);
             },
           ),
           if (!disabledSettings && !_hideNetwork)

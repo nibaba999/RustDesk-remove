@@ -95,77 +95,149 @@ const kJkMaxKeys = 40;
 const kJkIconWithText = 0, kJkIconOnly = 1, kJkTextOnly = 2;
 const _kJkLit = Color(0xFF2E7ADB);
 
-/// Key names understood by `sessionInputKey` (see KEY_MAP in src/client.rs).
-const List<MapEntry<String, String>> kJkMainKeys = [
-  MapEntry('', '（仅修饰键）'),
-  MapEntry('VK_ESCAPE', 'Esc'),
-  MapEntry('VK_TAB', 'Tab'),
-  MapEntry('VK_RETURN', 'Enter'),
-  MapEntry('VK_SPACE', 'Space'),
-  MapEntry('VK_BACK', 'Backspace'),
-  MapEntry('VK_DELETE', 'Delete'),
-  MapEntry('VK_UP', '↑'),
-  MapEntry('VK_DOWN', '↓'),
-  MapEntry('VK_LEFT', '←'),
-  MapEntry('VK_RIGHT', '→'),
-  MapEntry('VK_HOME', 'Home'),
-  MapEntry('VK_END', 'End'),
-  MapEntry('VK_PRIOR', 'PageUp'),
-  MapEntry('VK_NEXT', 'PageDown'),
-  MapEntry('VK_INSERT', 'Insert'),
-  MapEntry('VK_A', 'A'),
-  MapEntry('VK_B', 'B'),
-  MapEntry('VK_C', 'C'),
-  MapEntry('VK_D', 'D'),
-  MapEntry('VK_E', 'E'),
-  MapEntry('VK_F', 'F'),
-  MapEntry('VK_G', 'G'),
-  MapEntry('VK_H', 'H'),
-  MapEntry('VK_I', 'I'),
-  MapEntry('VK_J', 'J'),
-  MapEntry('VK_K', 'K'),
-  MapEntry('VK_L', 'L'),
-  MapEntry('VK_M', 'M'),
-  MapEntry('VK_N', 'N'),
-  MapEntry('VK_O', 'O'),
-  MapEntry('VK_P', 'P'),
-  MapEntry('VK_Q', 'Q'),
-  MapEntry('VK_R', 'R'),
-  MapEntry('VK_S', 'S'),
-  MapEntry('VK_T', 'T'),
-  MapEntry('VK_U', 'U'),
-  MapEntry('VK_V', 'V'),
-  MapEntry('VK_W', 'W'),
-  MapEntry('VK_X', 'X'),
-  MapEntry('VK_Y', 'Y'),
-  MapEntry('VK_Z', 'Z'),
-  MapEntry('VK_0', '0'),
-  MapEntry('VK_1', '1'),
-  MapEntry('VK_2', '2'),
-  MapEntry('VK_3', '3'),
-  MapEntry('VK_4', '4'),
-  MapEntry('VK_5', '5'),
-  MapEntry('VK_6', '6'),
-  MapEntry('VK_7', '7'),
-  MapEntry('VK_8', '8'),
-  MapEntry('VK_9', '9'),
-  MapEntry('VK_F1', 'F1'),
-  MapEntry('VK_F2', 'F2'),
-  MapEntry('VK_F3', 'F3'),
-  MapEntry('VK_F4', 'F4'),
-  MapEntry('VK_F5', 'F5'),
-  MapEntry('VK_F6', 'F6'),
-  MapEntry('VK_F7', 'F7'),
-  MapEntry('VK_F8', 'F8'),
-  MapEntry('VK_F9', 'F9'),
-  MapEntry('VK_F10', 'F10'),
-  MapEntry('VK_F11', 'F11'),
-  MapEntry('VK_F12', 'F12'),
+/// Key names understood by `sessionInputKey` (see KEY_MAP in src/client.rs),
+/// grouped for the key picker. The first groups are the everyday keys, the
+/// last one the rarely used ones.
+final List<(String, List<MapEntry<String, String>>)> kJkKeyGroups = [
+  ('常用', [
+    MapEntry('VK_CONTROL', 'Ctrl'),
+    MapEntry('VK_SHIFT', 'Shift'),
+    MapEntry('VK_MENU', 'Alt'),
+    MapEntry('Meta', 'Win'),
+    MapEntry('VK_ESCAPE', 'Esc'),
+    MapEntry('VK_TAB', 'Tab'),
+    MapEntry('VK_RETURN', 'Enter'),
+    MapEntry('VK_SPACE', 'Space'),
+    MapEntry('VK_BACK', 'Backspace'),
+    MapEntry('VK_DELETE', 'Delete'),
+    MapEntry('VK_UP', '↑'),
+    MapEntry('VK_DOWN', '↓'),
+    MapEntry('VK_LEFT', '←'),
+    MapEntry('VK_RIGHT', '→'),
+  ]),
+  ('修饰键', [
+    MapEntry('VK_CONTROL', 'Ctrl'),
+    MapEntry('VK_SHIFT', 'Shift'),
+    MapEntry('VK_MENU', 'Alt'),
+    MapEntry('Meta', 'Win'),
+    MapEntry('RControl', '右Ctrl'),
+    MapEntry('RShift', '右Shift'),
+    MapEntry('RAlt', '右Alt'),
+    MapEntry('RWin', '右Win'),
+    MapEntry('VK_CAPITAL', 'CapsLock'),
+  ]),
+  ('方向与编辑', [
+    MapEntry('VK_UP', '↑'),
+    MapEntry('VK_DOWN', '↓'),
+    MapEntry('VK_LEFT', '←'),
+    MapEntry('VK_RIGHT', '→'),
+    MapEntry('VK_HOME', 'Home'),
+    MapEntry('VK_END', 'End'),
+    MapEntry('VK_PRIOR', 'PageUp'),
+    MapEntry('VK_NEXT', 'PageDown'),
+    MapEntry('VK_INSERT', 'Insert'),
+    MapEntry('VK_DELETE', 'Delete'),
+    MapEntry('VK_BACK', 'Backspace'),
+    MapEntry('VK_RETURN', 'Enter'),
+    MapEntry('VK_TAB', 'Tab'),
+    MapEntry('VK_SPACE', 'Space'),
+    MapEntry('VK_ESCAPE', 'Esc'),
+  ]),
+  ('字母', [
+    for (final c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')) MapEntry('VK_$c', c),
+  ]),
+  ('数字', [
+    for (final c in '1234567890'.split('')) MapEntry('VK_$c', c),
+  ]),
+  ('符号', [
+    MapEntry('VK_MINUS', '-'),
+    MapEntry('VK_PLUS', '='),
+    MapEntry('VK_LBRACKET', '['),
+    MapEntry('VK_RBRACKET', ']'),
+    MapEntry('VK_BACKSLASH', '\\'),
+    MapEntry('VK_SEMICOLON', ';'),
+    MapEntry('VK_QUOTE', "'"),
+    MapEntry('VK_COMMA', ','),
+    MapEntry('VK_SLASH', '/'),
+  ]),
+  ('功能键', [
+    for (var i = 1; i <= 12; i++) MapEntry('VK_F$i', 'F$i'),
+  ]),
+  ('小键盘', [
+    for (var i = 0; i <= 9; i++) MapEntry('VK_NUMPAD$i', '小键盘$i'),
+    MapEntry('VK_ADD', '小键盘+'),
+    MapEntry('VK_SUBTRACT', '小键盘-'),
+    MapEntry('VK_MULTIPLY', '小键盘*'),
+    MapEntry('VK_DIVIDE', '小键盘/'),
+    MapEntry('VK_DECIMAL', '小键盘.'),
+    MapEntry('VK_ENTER', '小键盘Enter'),
+    MapEntry('VK_SEPARATOR', '小键盘分隔'),
+  ]),
+  ('不常用', [
+    MapEntry('VK_SNAPSHOT', 'PrintScreen'),
+    MapEntry('VK_PAUSE', 'Pause'),
+    MapEntry('VK_SCROLL', 'ScrollLock'),
+    MapEntry('Apps', '菜单键'),
+    MapEntry('VK_SLEEP', '睡眠'),
+    MapEntry('VK_HELP', 'Help'),
+    MapEntry('VK_CLEAR', 'Clear'),
+    MapEntry('VK_SELECT', 'Select'),
+    MapEntry('VK_PRINT', 'Print'),
+    MapEntry('VK_EXECUTE', 'Execute'),
+    MapEntry('VK_CANCEL', 'Cancel'),
+    MapEntry('VK_CONVERT', '变换'),
+    MapEntry('VK_KANA', '假名'),
+    MapEntry('VK_HANGUL', '韩/英'),
+    MapEntry('VK_HANJA', '汉字'),
+    MapEntry('VK_KANJI', '漢字'),
+    MapEntry('VK_JUNJA', 'Junja'),
+    MapEntry('VK_FINAL', 'Final'),
+  ]),
 ];
+
+/// Every key once, in picker order; '' is "no main key".
+final List<MapEntry<String, String>> kJkMainKeys = () {
+  final seen = <String>{''};
+  final list = [const MapEntry('', '（无）')];
+  for (final g in kJkKeyGroups) {
+    for (final e in g.$2) {
+      if (seen.add(e.key)) list.add(e);
+    }
+  }
+  return list;
+}();
 
 final Map<String, String> _kJkKeyNames = {
   for (final e in kJkMainKeys) e.key: e.value,
 };
+
+/// Most keys in one combination (auxiliary keys plus the main key).
+const kJkMaxComboKeys = 6;
+
+/// Display name of a key code; modifiers follow the remote's platform.
+String jkKeyName(String code, bool mac, {bool short = false}) {
+  if (mac) {
+    switch (code) {
+      case 'VK_CONTROL':
+        return short ? '⌃' : '⌃Control';
+      case 'VK_SHIFT':
+        return short ? '⇧' : '⇧Shift';
+      case 'VK_MENU':
+        return short ? '⌥' : '⌥Option';
+      case 'Meta':
+        return short ? '⌘' : '⌘Command';
+      case 'RControl':
+        return '右⌃';
+      case 'RShift':
+        return '右⇧';
+      case 'RAlt':
+        return '右⌥';
+      case 'RWin':
+        return '右⌘';
+    }
+  }
+  return _kJkKeyNames[code] ?? code;
+}
 
 const _kModCtrl = 'VK_CONTROL';
 const _kModShift = 'VK_SHIFT';
@@ -183,6 +255,10 @@ class JkKey {
   bool shift;
   bool alt;
   bool meta;
+
+  /// Extra keys held together with the main key, in press order. Any key
+  /// except the four left modifiers (those are [ctrl]/[shift]/[alt]/[meta]).
+  List<String> aux;
   JkTrigger trigger;
   bool repeat;
   MouseButtons mouse;
@@ -245,9 +321,31 @@ class JkKey {
     this.wheel = 0,
     this.slide = 0,
     this.stick = 0,
-  }) {
+    List<String>? aux,
+  }) : aux = [...?aux] {
     normalize();
   }
+
+  static const _kLeftMods = [_kModCtrl, _kModShift, _kModAlt, _kModMeta];
+
+  /// All auxiliary keys (modifiers first, then [aux]), as the editor shows
+  /// them.
+  List<String> get auxAll => [...mods, ...aux];
+
+  set auxAll(List<String> v) {
+    ctrl = v.contains(_kModCtrl);
+    shift = v.contains(_kModShift);
+    alt = v.contains(_kModAlt);
+    meta = v.contains(_kModMeta);
+    final seen = <String>{};
+    aux = [
+      for (final a in v)
+        if (!_kLeftMods.contains(a) && a != key && seen.add(a)) a
+    ];
+  }
+
+  /// Number of keys pressed together.
+  int get comboSize => auxAll.length + (key.isEmpty ? 0 : 1);
 
   List<String> get mods => [
         if (ctrl) _kModCtrl,
@@ -264,9 +362,10 @@ class JkKey {
       !shift &&
       !alt &&
       !meta &&
+      aux.isEmpty &&
       const ['VK_UP', 'VK_DOWN', 'VK_LEFT', 'VK_RIGHT'].contains(key);
 
-  String get mainName => _kJkKeyNames[key] ?? '';
+  String get mainName => key.isEmpty ? '' : jkKeyName(key, false);
 
   static double _base(int level) => 20.0 + 4 * level.clamp(1, 10);
 
@@ -342,9 +441,13 @@ class JkKey {
           if (shift) mac ? '⇧' : 'Shift',
           if (meta) mac ? '⌘' : 'Win',
         ];
-        if (key.isNotEmpty) parts.add(mainName);
-        if (parts.isEmpty) return '—';
-        return mac ? parts.join() : parts.join('+');
+        final rest = [
+          for (final a in aux) jkKeyName(a, mac, short: true),
+          if (key.isNotEmpty) jkKeyName(key, mac, short: true),
+        ];
+        if (parts.isEmpty && rest.isEmpty) return '—';
+        if (mac && aux.isEmpty) return parts.join() + rest.join();
+        return [...parts, ...rest].join('+');
     }
   }
 
@@ -357,6 +460,7 @@ class JkKey {
         'shift': shift,
         'alt': alt,
         'meta': meta,
+        'aux': aux,
         'trigger': trigger.name,
         'repeat': repeat,
         'mouse': mouse.name,
@@ -401,6 +505,7 @@ class JkKey {
     shift = c.shift;
     alt = c.alt;
     meta = c.meta;
+    aux = c.aux;
     trigger = c.trigger;
     repeat = c.repeat;
     mouse = c.mouse;
@@ -442,6 +547,20 @@ class JkKey {
       icon = '';
     }
     final key = (m['key'] ?? '').toString();
+    final aux = <String>[];
+    if (m['aux'] is List) {
+      for (final a in m['aux'] as List) {
+        final c = a.toString();
+        if (c.isNotEmpty &&
+            _kJkKeyNames.containsKey(c) &&
+            !_kLeftMods.contains(c) &&
+            c != key &&
+            !aux.contains(c) &&
+            aux.length < kJkMaxComboKeys - 1) {
+          aux.add(c);
+        }
+      }
+    }
     var label = (m['label'] ?? '').toString();
     if (label.length > 12) label = label.substring(0, 12);
     return JkKey(
@@ -453,6 +572,7 @@ class JkKey {
       shift: m['shift'] == true,
       alt: m['alt'] == true,
       meta: m['meta'] == true,
+      aux: aux,
       trigger: _enum(JkTrigger.values, m['trigger'], JkTrigger.tap),
       repeat: m['repeat'] == true,
       mouse: _enum(MouseButtons.values, m['mouse'], MouseButtons.left),
@@ -602,6 +722,28 @@ class JkSender {
   void keyTap(JkKey k) {
     if (!_allowed) return;
     final mods = k.mods;
+    if (k.aux.isNotEmpty) {
+      // A combination with extra keys: hold everything in order, tap the
+      // main key, then let go in reverse order.
+      for (final m in mods) {
+        _modDown(m);
+      }
+      for (final a in k.aux) {
+        _modDown(a);
+      }
+      if (k.key.isNotEmpty) {
+        final held = _modCount.keys.toList();
+        _raw(k.key, down: true, press: false, mods: held);
+        _raw(k.key, down: false, press: false, mods: held);
+      }
+      for (final a in k.aux.reversed) {
+        _modUp(a);
+      }
+      for (final m in mods.reversed) {
+        _modUp(m);
+      }
+      return;
+    }
     if (k.key.isEmpty) {
       // Modifier-only key: tap it down and up.
       for (final m in mods) {
@@ -628,6 +770,9 @@ class JkSender {
     for (final m in mods) {
       _modDown(m);
     }
+    for (final a in k.aux) {
+      _modDown(a);
+    }
     if (k.key.isNotEmpty) {
       _raw(k.key, down: true, press: false, mods: mods);
     }
@@ -643,6 +788,9 @@ class JkSender {
     final mods = k.mods;
     if (k.key.isNotEmpty) {
       _raw(k.key, down: false, press: false, mods: mods);
+    }
+    for (final a in k.aux.reversed) {
+      _modUp(a);
     }
     for (final m in mods.reversed) {
       _modUp(m);
