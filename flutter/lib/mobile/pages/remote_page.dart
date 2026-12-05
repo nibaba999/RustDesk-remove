@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +53,65 @@ bool jkIsPhone() {
 
 const kJkAutoLandscape = 'jk-auto-landscape';
 const kJkLockView = 'jk-lock-view';
+const kJkFitScreen = 'jk-fit-screen';
+
+/// "Super screen": asks the computer to render at a resolution shaped like
+/// this phone's landscape screen. A RustDesk virtual display (Windows) takes
+/// any size; a real monitor only the modes it reports, so the closest shape
+/// is chosen. Returns a message for the user.
+Future<String> jkFitPhoneScreen(FFI ffi) async {
+  final pi = ffi.ffiModel.pi;
+  final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
+  if (display == null) return '请先选择单个显示器';
+  if (!ffi.ffiModel.keyboard) return '没有控制权限，无法更改分辨率';
+  final mq = MediaQueryData.fromView(ui.window);
+  final pw = mq.size.longestSide * mq.devicePixelRatio;
+  final ph = mq.size.shortestSide * mq.devicePixelRatio;
+  if (pw <= 0 || ph <= 0) return '无法读取手机屏幕尺寸';
+  final aspect = pw / ph;
+  int w, h;
+  if (display.isVirtualDisplayResolution) {
+    h = ph.round().clamp(720, 1080);
+    w = ((h * aspect) / 8).round() * 8;
+  } else {
+    final list = pi.resolutions
+        .where((r) => r.width >= 800 && r.height >= 500 && r.width > r.height)
+        .toList();
+    if (list.isEmpty) {
+      return '这台电脑没有提供可选分辨率。Windows 被控端可在「显示」菜单里开启虚拟显示器后再试。';
+    }
+    double cost(Resolution r) =>
+        (r.width / r.height - aspect).abs() * 10 +
+        (r.height - 1080).abs() / 1080;
+    list.sort((a, b) => cost(a).compareTo(cost(b)));
+    w = list.first.width;
+    h = list.first.height;
+  }
+  if (display.width == w && display.height == h) {
+    return '已经是最适合的分辨率 ${w}x$h';
+  }
+  await bind.sessionChangeResolution(
+      sessionId: ffi.sessionId, display: pi.currentDisplay, width: w, height: h);
+  final exact = display.isVirtualDisplayResolution ||
+      ((w / h) - aspect).abs() < 0.05;
+  return exact
+      ? '已按手机屏幕比例切换为 ${w}x$h'
+      : '电脑显示器不支持手机的屏幕比例，已切换为最接近的 ${w}x$h';
+}
+
+Future<String> jkRestoreResolution(FFI ffi) async {
+  final pi = ffi.ffiModel.pi;
+  final d = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
+  if (d == null || !d.isOriginalResolutionSet || d.isVirtualDisplayResolution) {
+    return '没有可恢复的原分辨率';
+  }
+  await bind.sessionChangeResolution(
+      sessionId: ffi.sessionId,
+      display: pi.currentDisplay,
+      width: d.originalWidth,
+      height: d.originalHeight);
+  return '已恢复 ${d.originalWidth}x${d.originalHeight}';
+}
 
 void jkSessionOrientation(bool inSession) {
   if (!isAndroid && !isIOS) return;
@@ -154,6 +214,13 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             .sessionSetViewStyle(
                 sessionId: sessionId, value: kRemoteViewStyleAdaptive)
             .then((_) => gFFI.canvasModel.updateViewStyle());
+      }
+      if (bind.mainGetLocalOption(key: kJkFitScreen) == 'Y') {
+        // Peer info (with the resolution list) is in by the first frame.
+        Future.delayed(const Duration(milliseconds: 800), () async {
+          if (!mounted) return;
+          showToast(await jkFitPhoneScreen(gFFI));
+        });
       }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
@@ -311,8 +378,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _iosKeyboardWorkaroundTimer = null;
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
+        // Jakarta: keep the status bar hidden, or it pushes the whole
+        // remote picture down and the bottom goes off screen.
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
         // Jakarta: don't steal focus from our own text fields, or typing
         // there goes to the remote computer and the field can't be edited.
         if (jkLocalTextInput.value > 0) return;
@@ -474,8 +542,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       setState(() => _showEdit = true);
       _timer?.cancel();
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
-            overlays: SystemUiOverlay.values);
+        SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
         _mobileFocusNode.requestFocus();
       });
     });
@@ -1478,6 +1545,28 @@ void showOptions(
         onTap: () {
           close();
           resolution.onPressed?.call();
+        },
+      ));
+    }
+    if (gFFI.ffiModel.keyboard &&
+        gFFI.ffiModel.pi.tryGetDisplayIfNotAllDisplay() != null) {
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: const Text('适配手机屏幕（超级屏）'),
+        subtitle: const Text('让电脑按手机屏幕比例重新输出画面'),
+        onTap: () async {
+          close();
+          showToast(await jkFitPhoneScreen(gFFI));
+        },
+      ));
+      popupDialogMenus.add(ListTile(
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: const Text('恢复电脑原分辨率'),
+        onTap: () async {
+          close();
+          showToast(await jkRestoreResolution(gFFI));
         },
       ));
     }

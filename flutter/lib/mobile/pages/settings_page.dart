@@ -21,7 +21,7 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
-import 'remote_page.dart' show kJkAutoLandscape, kJkLockView;
+import 'remote_page.dart' show kJkAutoLandscape, kJkLockView, kJkFitScreen;
 import 'scan_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
@@ -77,6 +77,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   var _jkAutoLandscape =
       bind.mainGetLocalOption(key: kJkAutoLandscape) != 'N';
   var _jkLockView = bind.mainGetLocalOption(key: kJkLockView) != 'N';
+  var _jkFitScreen = bind.mainGetLocalOption(key: kJkFitScreen) == 'Y';
   var _enableStartOnBoot = false;
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
@@ -748,6 +749,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             onToggle: (v) {
               bind.mainSetLocalOption(key: kJkLockView, value: v ? 'Y' : 'N');
               setState(() => _jkLockView = v);
+            },
+          ),
+          SettingsTile.switchTile(
+            title: const Text('连接后自动适配手机屏幕（超级屏）'),
+            description: const Text(
+                '让电脑按手机屏幕比例输出画面，断开后电脑自动恢复原分辨率。Windows 开虚拟显示器时比例最准；普通显示器选最接近的分辨率'),
+            leading: const Icon(Icons.aspect_ratio),
+            initialValue: _jkFitScreen,
+            onToggle: (v) {
+              bind.mainSetLocalOption(key: kJkFitScreen, value: v ? 'Y' : 'N');
+              setState(() => _jkFitScreen = v);
             },
           ),
           if (!disabledSettings && !_hideNetwork)

@@ -919,8 +919,10 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       final s = bind.mainGetLocalOption(key: _switchKey);
       if (s.isNotEmpty) {
         final m = jsonDecode(s) as Map<String, dynamic>;
-        _switchPos =
-            Offset((m['x'] as num).toDouble(), (m['y'] as num).toDouble());
+        // Always parked on a side edge now.
+        final x = (m['x'] as num).toDouble();
+        _switchPos = Offset(
+            x < 0.5 ? 0 : 1, (m['y'] as num).toDouble().clamp(0.06, 0.94));
       }
     } catch (_) {}
   }
@@ -1952,9 +1954,26 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     _save();
   }
 
+  bool _switchDragging = false;
+
   Widget _buildSwitch(Size size) {
-    final left = (_switchPos.dx * size.width - _switchSize / 2)
-        .clamp(0.0, math.max(0.0, size.width - _switchSize));
+    // Parked on the left or right edge, half tucked off screen so it covers
+    // as little of the picture as possible. Drag it anywhere; on release it
+    // snaps back to the nearest side.
+    final atLeft = _switchPos.dx <= 0.0;
+    final atRight = _switchPos.dx >= 1.0;
+    final tuck = _switchDragging || _editing ? 0.0 : _switchSize * 0.45;
+    double left;
+    if (_switchDragging) {
+      left = _switchPos.dx * size.width - _switchSize / 2;
+    } else if (atLeft) {
+      left = -tuck;
+    } else if (atRight) {
+      left = size.width - _switchSize + tuck;
+    } else {
+      left = (_switchPos.dx * size.width - _switchSize / 2)
+          .clamp(0.0, math.max(0.0, size.width - _switchSize));
+    }
     var top = (_switchPos.dy * size.height - _switchSize / 2)
         .clamp(0.0, math.max(0.0, size.height - _switchSize));
     // Keep the switch clear of the open panel.
@@ -1963,7 +1982,11 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       top = math.max(0.0, panelTop - _switchSize - 8);
     }
     final on = _visible || _editing;
-    return Positioned(
+    final active = _switchDragging || _editing;
+    return AnimatedPositioned(
+      duration: _switchDragging
+          ? Duration.zero
+          : const Duration(milliseconds: 180),
       left: left.toDouble(),
       top: top.toDouble(),
       width: _switchSize,
@@ -1992,53 +2015,52 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             });
           }
         },
-        // Dragging only in edit mode, so a slightly moving finger can't turn
-        // the long press into a drag.
-        onPanUpdate: !_editing
-            ? null
-            : (d) => setState(() {
-                  _switchPos = Offset(
-                    (_switchPos.dx + d.delta.dx / size.width).clamp(0.0, 1.0),
-                    (_switchPos.dy + d.delta.dy / size.height)
-                        .clamp(0.0, 1.0),
-                  );
-                }),
-        onPanEnd: !_editing
-            ? null
-            : (_) {
-                // Snap to the nearest edge.
-                final p = _switchPos;
-                final dl = p.dx * size.width;
-                final dr = (1 - p.dx) * size.width;
-                final dt = p.dy * size.height;
-                final db = (1 - p.dy) * size.height;
-                final m = [dl, dr, dt, db].reduce(math.min);
-                setState(() {
-                  if (m == dl) {
-                    _switchPos = Offset(0, p.dy);
-                  } else if (m == dr) {
-                    _switchPos = Offset(1, p.dy);
-                  } else if (m == dt) {
-                    _switchPos = Offset(p.dx, 0);
-                  } else {
-                    _switchPos = Offset(p.dx, 1);
-                  }
-                });
-                _saveSwitch();
-              },
-        child: Container(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: _editing
-                ? Colors.amber
-                : (on ? const Color(0xFF2E6FD0) : Colors.grey.shade700)
-                    .withOpacity(0.85),
-            border: Border.all(color: Colors.white70, width: 1.2),
-          ),
-          child: Icon(
-            _editing ? Icons.check : (on ? Icons.apps : Icons.apps_outage),
-            size: 22,
-            color: _editing ? Colors.black : Colors.white,
+        onPanStart: (_) => setState(() => _switchDragging = true),
+        onPanUpdate: (d) => setState(() {
+          _switchPos = Offset(
+            (_switchPos.dx.clamp(0.0, 1.0) + d.delta.dx / size.width)
+                .clamp(0.0, 1.0),
+            (_switchPos.dy + d.delta.dy / size.height).clamp(0.0, 1.0),
+          );
+        }),
+        onPanEnd: (_) {
+          setState(() {
+            _switchDragging = false;
+            _switchPos = Offset(_switchPos.dx < 0.5 ? 0 : 1,
+                _switchPos.dy.clamp(0.06, 0.94));
+          });
+          _saveSwitch();
+        },
+        onPanCancel: () => setState(() => _switchDragging = false),
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 180),
+          opacity: active ? 1.0 : 0.55,
+          child: Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _editing
+                  ? Colors.amber
+                  : (on ? const Color(0xFF2E6FD0) : Colors.grey.shade700)
+                      .withOpacity(0.85),
+              border: Border.all(color: Colors.white70, width: 1.2),
+            ),
+            child: Align(
+              // Keep the icon in the visible half while tucked.
+              alignment: active
+                  ? Alignment.center
+                  : (atLeft
+                      ? const Alignment(0.45, 0)
+                      : atRight
+                          ? const Alignment(-0.45, 0)
+                          : Alignment.center),
+              child: Icon(
+                _editing
+                    ? Icons.check
+                    : (on ? Icons.apps : Icons.apps_outage),
+                size: active ? 22 : 18,
+                color: _editing ? Colors.black : Colors.white,
+              ),
+            ),
           ),
         ),
       ),
