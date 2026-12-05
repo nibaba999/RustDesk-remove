@@ -715,17 +715,39 @@ impl Client {
 
         let mut direct = !conn.is_err();
         if interface.is_force_relay() || conn.is_err() {
-            if !relay_server.is_empty() {
-                conn = Self::request_relay(
-                    peer_id,
-                    relay_server.to_owned(),
-                    rendezvous_server,
-                    !signed_id_pk.is_empty(),
-                    key,
-                    token,
-                    conn_type,
-                )
-                .await;
+            // Jakarta: the controlling side may pick the relay ("jk-relay",
+            // set by the app's relay chooser). The controlled side joins
+            // whichever relay this request names. Fall back to the relay the
+            // rendezvous server offered if ours fails.
+            let mut relays = Vec::new();
+            let preferred = Config::get_option("jk-relay");
+            if !preferred.is_empty() {
+                relays.push(preferred);
+            }
+            if !relay_server.is_empty() && !relays.iter().any(|x| x.as_str() == relay_server) {
+                relays.push(relay_server.to_owned());
+            }
+            if !relays.is_empty() {
+                let mut last = Err(anyhow!("no relay server"));
+                for r in relays {
+                    log::info!("Jakarta: trying relay {}", r);
+                    last = Self::request_relay(
+                        peer_id,
+                        r.clone(),
+                        rendezvous_server,
+                        !signed_id_pk.is_empty(),
+                        key,
+                        token,
+                        conn_type,
+                    )
+                    .await;
+                    if last.is_ok() {
+                        Config::set_option("jk-relay-used".to_owned(), r);
+                        break;
+                    }
+                    log::warn!("Jakarta: relay {} failed: {:?}", r, last.as_ref().err());
+                }
+                conn = last;
                 if let Err(e) = conn {
                     // this direct is mainly used by on_establish_connection_error, so we update it here before bail
                     interface.update_direct(Some(false));
