@@ -5,6 +5,9 @@
 // - An edge switch shows/hides the keys (tap) and enters edit mode (long
 //   press). It can be dragged and snaps to the nearest screen edge.
 // - Layouts are stored per peer id and per orientation.
+// - A docked key panel (jakarta_panel.dart) holds the common shortcuts, a
+//   full keyboard with sticky modifiers, function keys and the user's own
+//   keys. Custom keys can also float on the remote image.
 
 import 'dart:async';
 import 'dart:convert';
@@ -17,6 +20,11 @@ import '../../consts.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
+
+part 'jakarta_panel.dart';
+
+/// Opens/closes the docked key panel; toggled from the remote page's bottom bar.
+final ValueNotifier<bool> jkPanelOpen = ValueNotifier(false);
 
 enum JkType { key, mouse, scroll }
 
@@ -118,6 +126,9 @@ class JkKey {
   double h;
   double opacity;
 
+  /// Shown floating on the remote image (otherwise only in the panel).
+  bool float;
+
   JkKey({
     required this.id,
     required this.label,
@@ -136,6 +147,7 @@ class JkKey {
     this.w = 52,
     this.h = 40,
     this.opacity = 0.75,
+    this.float = true,
   });
 
   List<String> get mods => [
@@ -163,7 +175,20 @@ class JkKey {
         'w': w,
         'h': h,
         'opacity': opacity,
+        'float': float,
       };
+
+  /// A copy with extra modifiers turned on (same id).
+  JkKey withMods(Iterable<String> extra) {
+    final k = JkKey.fromJson(toJson());
+    for (final m in extra) {
+      if (m == _kModCtrl) k.ctrl = true;
+      if (m == _kModShift) k.shift = true;
+      if (m == _kModAlt) k.alt = true;
+      if (m == _kModMeta) k.meta = true;
+    }
+    return k;
+  }
 
   static T _enum<T extends Enum>(List<T> values, dynamic name, T fallback) {
     for (final v in values) {
@@ -193,6 +218,7 @@ class JkKey {
         w: _d(m['w'], 52),
         h: _d(m['h'], 40),
         opacity: _d(m['opacity'], 0.75),
+        float: m['float'] != false,
       );
 }
 
@@ -314,7 +340,11 @@ class JakartaKeysOverlay extends StatefulWidget {
   final FFI ffi;
   final String peerId;
 
-  const JakartaKeysOverlay({Key? key, required this.ffi, required this.peerId})
+  /// Opens the phone's own keyboard for live typing.
+  final VoidCallback? onSystemKeyboard;
+
+  const JakartaKeysOverlay(
+      {Key? key, required this.ffi, required this.peerId, this.onSystemKeyboard})
       : super(key: key);
 
   @override
@@ -338,7 +368,19 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   /// Edge switch position as a fraction of the overlay size.
   Offset _switchPos = const Offset(1, 0.45);
 
-  static const double _switchSize = 36;
+  static const double _switchSize = 44;
+
+  // Docked panel state (see jakarta_panel.dart).
+  int _panelPage = 0;
+  double _panelHP = 0.40; // height fraction, portrait
+  double _panelHL = 0.55; // height fraction, landscape
+  double _panelAlpha = 0.85;
+  bool _panelCollapsed = false;
+  bool _myEdit = false;
+  final Set<String> _oneShot = {};
+  final Set<String> _locked = {};
+  final Map<String, DateTime> _modTapAt = {};
+  static const _panelKey = 'jk-panel';
 
   bool get _isMac =>
       widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
@@ -354,6 +396,8 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    jkPanelOpen.addListener(_onPanelToggle);
+    _loadPanel();
     _visible = bind.mainGetLocalOption(key: _visibleKey) != 'N';
     try {
       final s = bind.mainGetLocalOption(key: _switchKey);
@@ -368,6 +412,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    jkPanelOpen.removeListener(_onPanelToggle);
     _releaseAll();
     super.dispose();
   }
@@ -594,8 +639,11 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       }
       if (_visible || _editing) {
         for (final k in _keys) {
-          children.add(_buildKey(k, size));
+          if (k.float) children.add(_buildKey(k, size));
         }
+      }
+      if (jkPanelOpen.value && !_editing) {
+        children.add(_buildPanel(size));
       }
       if (_editing) children.add(_buildToolbar());
       children.add(_buildSwitch(size));
@@ -787,7 +835,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                btn(Icons.add, '添加', _addKey),
+                btn(Icons.add, '添加', () => _addKey()),
                 btn(Icons.restart_alt, '恢复默认', _resetDefaults),
                 btn(Icons.check, '完成', _finishEditing),
               ]),
@@ -829,13 +877,15 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             setState(() => _editing = true);
           }
         },
-        onPanUpdate: (d) => setState(() {
+        // Dragging only in edit mode, so a slightly moving finger can't turn
+        // the long press into a drag.
+        onPanUpdate: !_editing ? null : (d) => setState(() {
           _switchPos = Offset(
             (_switchPos.dx + d.delta.dx / size.width).clamp(0.0, 1.0),
             (_switchPos.dy + d.delta.dy / size.height).clamp(0.0, 1.0),
           );
         }),
-        onPanEnd: (_) {
+        onPanEnd: !_editing ? null : (_) {
           // Snap to the nearest edge.
           final p = _switchPos;
           final dl = p.dx * size.width;
@@ -869,7 +919,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             _editing
                 ? Icons.check
                 : (on ? Icons.keyboard : Icons.keyboard_hide),
-            size: 20,
+            size: 24,
             color: _editing ? Colors.black : Colors.white,
           ),
         ),
@@ -888,9 +938,14 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     bind.mainSetLocalOption(key: _visibleKey, value: 'Y');
   }
 
-  void _addKey() {
+  void _addKey({bool float = true}) {
     final k = JkKey(
-        id: _newId(), label: '新按键', key: 'VK_ESCAPE', x: 0.4, y: 0.35);
+        id: _newId(),
+        label: '新按键',
+        key: 'VK_ESCAPE',
+        x: 0.4,
+        y: 0.35,
+        float: float);
     setState(() => _keys.add(k));
     _save();
     _openEditor(k);
@@ -1156,6 +1211,16 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
                     k.clicks = v;
                     changed(setSheet);
                   }),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('浮在画面上'),
+                  subtitle: const Text('关闭后只在按键面板「我的」里显示'),
+                  value: k.float,
+                  onChanged: (v) {
+                    k.float = v;
+                    changed(setSheet);
+                  },
+                ),
                 const SizedBox(height: 8),
                 slider('宽度', k.w, 28, 260, (v) {
                   k.w = v;

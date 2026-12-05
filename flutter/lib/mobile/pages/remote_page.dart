@@ -144,6 +144,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     WidgetsBinding.instance.removeObserver(this);
+    jkPanelOpen.value = false; // Jakarta: next session starts with the panel closed
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -536,7 +537,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       gFFI.ffiModel.keyboard)
                                     Positioned.fill(
                                       child: JakartaKeysOverlay(
-                                          ffi: gFFI, peerId: widget.id),
+                                          ffi: gFFI,
+                                          peerId: widget.id,
+                                          onSystemKeyboard: openKeyboard),
                                     ),
                                 ]),
                               );
@@ -609,10 +612,21 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                               )
                             ]
                           : [
-                              IconButton(
-                                  color: Colors.white,
-                                  icon: Icon(Icons.keyboard),
-                                  onPressed: openKeyboard),
+                              // Jakarta: the keyboard button opens the key
+                              // panel; the phone keyboard is one tap away
+                              // inside it.
+                              ValueListenableBuilder<bool>(
+                                valueListenable: jkPanelOpen,
+                                builder: (_, open, __) => IconButton(
+                                    color: open
+                                        ? Colors.amberAccent
+                                        : Colors.white,
+                                    icon: Icon(Icons.keyboard),
+                                    onPressed: () {
+                                      setState(() => _showEdit = false);
+                                      jkPanelOpen.value = !open;
+                                    }),
+                              ),
                               IconButton(
                                 color: Colors.white,
                                 icon: Icon(gFFI.ffiModel.touchMode
@@ -684,7 +698,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             ),
             KeyHelpTools(
                 keyboardIsVisible: keyboardIsVisible,
-                showGestureHelp: _showGestureHelp),
+                showGestureHelp: _showGestureHelp,
+                // Jakarta: the key panel replaces this strip for desktops.
+                hideTools: !gFFI.ffiModel.isPeerAndroid),
             SizedBox(
               width: 0,
               height: 0,
@@ -938,8 +954,12 @@ class KeyHelpTools extends StatefulWidget {
   /// need to show by external request, etc [keyboardIsVisible] or [changeTouchMode]
   bool get requestShow => keyboardIsVisible || showGestureHelp;
 
+  final bool hideTools;
+
   KeyHelpTools(
-      {required this.keyboardIsVisible, required this.showGestureHelp});
+      {required this.keyboardIsVisible,
+      required this.showGestureHelp,
+      this.hideTools = false});
 
   @override
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
@@ -996,7 +1016,8 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
         inputModel.shift ||
         inputModel.command;
 
-    if (!_pin && !hasModifierOn && !widget.requestShow) {
+    if (widget.hideTools ||
+        (!_pin && !hasModifierOn && !widget.requestShow)) {
       gFFI.cursorModel
           .keyHelpToolsVisibilityChanged(null, widget.keyboardIsVisible);
       return Offstage();

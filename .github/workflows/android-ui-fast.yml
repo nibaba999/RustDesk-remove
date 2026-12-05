@@ -1,0 +1,100 @@
+name: Android UI-only build
+
+# Rebuilds only the Flutter UI for Android arm64, reusing the native Rust
+# library (librustdesk.so) and bridge files of an earlier full build.
+# Much faster than a full build; use it when only Dart code changed.
+#
+# Trigger: push a tag like v1.4.9-j5-ui. The base build is BASE_TAG below.
+# Output: a signed APK on the tag's release and on the `apk-out` branch.
+
+on:
+  push:
+    tags:
+      - "v*-ui"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  BASE_TAG: v1.4.9-j4-android
+  FLUTTER_VERSION: "3.24.5"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "17"
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Native lib and bridge from the base build
+        run: |
+          set -e
+          mkdir -p base && cd base
+          gh release download "$BASE_TAG" --pattern '*.apk'
+          unzip -o -j *.apk 'lib/arm64-v8a/librustdesk.so' 'lib/arm64-v8a/libc++_shared.so'
+          run_id=$(gh run list --workflow jakarta-build.yml --branch "$BASE_TAG" --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$run_id" -n bridge-artifact -D bridge
+          cd ..
+          mkdir -p flutter/android/app/src/main/jniLibs/arm64-v8a
+          cp base/librustdesk.so base/libc++_shared.so flutter/android/app/src/main/jniLibs/arm64-v8a/
+          cp base/bridge/flutter/lib/generated_bridge*.dart flutter/lib/
+
+      - name: rustls-platform-verifier maven repo
+        # app/build.gradle locates it with `cargo metadata`; answer that
+        # lookup without resolving the whole Rust workspace.
+        run: |
+          set -e
+          mkdir -p $HOME/rpv && cd $HOME/rpv
+          curl -sSfL https://crates.io/api/v1/crates/rustls-platform-verifier-android/0.1.1/download | tar xz
+          mkdir -p $HOME/shim
+          printf '#!/bin/bash\necho '"'"'{"packages":[{"name":"rustls-platform-verifier-android","manifest_path":"%s/rpv/rustls-platform-verifier-android-0.1.1/Cargo.toml"}]}'"'"'\n' "$HOME" > $HOME/shim/cargo
+          chmod +x $HOME/shim/cargo
+          echo "$HOME/shim" >> "$GITHUB_PATH"
+
+      - name: Signing key
+        run: |
+          set -e
+          E=signing/signing.env
+          {
+            echo "storeFile=${{ github.workspace }}/signing/jakarta-desk.jks"
+            echo "keyAlias=$(sed -n 's/^ANDROID_ALIAS=//p' $E)"
+            echo "storePassword=$(sed -n 's/^ANDROID_KEY_STORE_PASSWORD=//p' $E)"
+            echo "keyPassword=$(sed -n 's/^ANDROID_KEY_PASSWORD=//p' $E)"
+          } > flutter/android/key.properties
+
+      - name: Build APK
+        run: |
+          set -e
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx3g/g" flutter/android/gradle.properties
+          cd flutter
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "../jakarta-desk-${GITHUB_REF_NAME}.apk"
+
+      - name: Publish
+        run: |
+          set -e
+          apk="jakarta-desk-${GITHUB_REF_NAME}.apk"
+          gh release create "$GITHUB_REF_NAME" "$apk" --title "$GITHUB_REF_NAME" --notes "Android arm64, UI build on top of $BASE_TAG" --prerelease
+          mkdir out && cp "$apk" out/ && cd out
+          git init -q -b apk-out
+          git config user.name ci; git config user.email ci@localhost
+          git add . && git commit -qm "APK from $GITHUB_REF_NAME"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" apk-out
