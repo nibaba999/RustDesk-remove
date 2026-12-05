@@ -1,0 +1,24 @@
+name: Cancel a run
+
+# Push a branch named cancel-request/<run id> to cancel that workflow run.
+
+on:
+  push:
+    branches:
+      - "cancel-request/**"
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          gh run cancel "${GITHUB_REF_NAME#cancel-request/}"
+          git ls-remote >/dev/null 2>&1 || true
+          gh api -X DELETE "repos/${GH_REPO}/git/refs/heads/${GITHUB_REF_NAME}"

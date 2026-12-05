@@ -12,6 +12,8 @@ on:
   push:
     tags:
       - "v*"
+      # UI-only tags are built by android-ui-fast.yml.
+      - "!v*-ui"
   workflow_dispatch:
     inputs:
       platforms:
