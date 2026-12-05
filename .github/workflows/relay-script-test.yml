@@ -1,0 +1,61 @@
+name: Relay install script test
+
+# Runs deploy/relay/install-relay.sh on fresh Ubuntu machines and checks the
+# relay comes up, listens, survives a restart, and uninstalls cleanly.
+
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/relay/**", ".github/workflows/relay-script-test.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: sudo bash deploy/relay/install-relay.sh
+      - name: Running and listening
+        run: |
+          set -e
+          systemctl is-active jakarta-relay
+          ss -ltn | grep -E ':21117\b'
+          timeout 5 bash -c '</dev/tcp/127.0.0.1/21117'
+          systemctl show jakarta-relay -p ExecStart | grep -- '-k Oozfe3lN'
+      - name: Status command
+        run: sudo bash deploy/relay/install-relay.sh status
+      - name: Restarts after kill
+        run: |
+          set -e
+          sudo pkill -x hbbr
+          sleep 5
+          systemctl is-active jakarta-relay
+      - name: Reinstall on another port
+        run: |
+          set -e
+          sudo PORT=31117 bash deploy/relay/install-relay.sh
+          ss -ltn | grep -E ':31117\b'
+      - name: Install from a local zip
+        run: |
+          set -e
+          case "$(uname -m)" in x86_64) A=amd64;; aarch64) A=arm64v8;; esac
+          curl -fsSL -o /tmp/s.zip "https://github.com/rustdesk/rustdesk-server/releases/download/1.1.16/rustdesk-server-linux-$A.zip"
+          sudo ZIP=/tmp/s.zip bash deploy/relay/install-relay.sh
+          systemctl is-active jakarta-relay
+      - name: Uninstall
+        run: |
+          set -e
+          sudo bash deploy/relay/install-relay.sh uninstall
+          if systemctl is-active --quiet jakarta-relay; then exit 1; fi
+          test ! -e /opt/jakarta-relay
+      - name: Logs
+        if: always()
+        run: sudo journalctl -u jakarta-relay -n 50 --no-pager || true
