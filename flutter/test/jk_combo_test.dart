@@ -40,4 +40,22 @@ void main() {
     expect(JkKey(id: 'm', key: 'VK_C', ctrl: true).modifierOnly, false);
     expect(JkKey(id: 'm', ctrl: true, trigger: JkTrigger.hold).modifierOnly, false);
   });
+  test('preset library', () {
+    var n = 0;
+    for (final lib in [kJkMacPresets, kJkWinPresets]) {
+      for (final g in lib) {
+        for (final p in g.$2) {
+          final k = p.toKey('x');
+          final r = JkKey.fromJson(k.toJson());
+          expect(r.allCodes.toSet(), p.codes.toSet(), reason: p.name);
+          expect(r.allCodes.last, p.codes.last, reason: p.name);
+          expect(r.icon, p.icon, reason: p.name);
+          n++;
+        }
+      }
+    }
+    expect(n > 80, true);
+    final sw = kJkMacPresets.first.$2.first; // 左边桌面
+    expect(sw.combo(true), '⌃ + ←');
+  });
 }

@@ -151,39 +151,31 @@ extension _JkEditor on _JakartaKeysOverlayState {
               ];
 
               if (e.type == JkType.key) {
-                final combos = jkCombos(mac);
                 sections.add(_section(
-                    '常用组合（点一下直接套用）',
-                    Wrap(spacing: 6, runSpacing: 6, children: [
-                      for (final c in combos)
-                        ChoiceChip(
-                          label: Text(c.name),
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
-                          selected: e.key == c.key &&
-                              e.aux.isEmpty &&
-                              e.ctrl == c.ctrl &&
-                              e.shift == c.shift &&
-                              e.alt == c.alt &&
-                              e.meta == c.meta,
-                          onSelected: (_) => upd(() {
-                            final wasPreset = e.label.isEmpty ||
-                                combos.any((x) => x.name == e.label);
-                            e.key = c.key;
-                            e.aux = [];
-                            e.ctrl = c.ctrl;
-                            e.shift = c.shift;
-                            e.alt = c.alt;
-                            e.meta = c.meta;
-                            e.icon = '';
-                            if (wasPreset) {
-                              // Name it after the shortcut, unless the
-                              // automatic name says the same.
-                              e.label = c.name == e.mainName ? '' : c.name;
-                              nameCtl.text = e.label;
-                            }
-                          }),
-                        ),
+                    '常用快捷键（Windows / Mac）',
+                    Row(children: [
+                      Expanded(
+                        child: Text('从快捷键库选一个，自动带上图标和名称',
+                            style: TextStyle(
+                                color: Colors.white.withOpacity(0.6),
+                                fontSize: 12)),
+                      ),
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.library_add, size: 18),
+                        label: const Text('快捷键库'),
+                        onPressed: () => _openPresets(ctx, onPick: (p) {
+                          final pk = p.toKey(e.id);
+                          upd(() {
+                            e.type = JkType.key;
+                            e.key = pk.key;
+                            e.auxAll = pk.auxAll;
+                            e.trigger = pk.trigger;
+                            e.icon = pk.icon;
+                            e.label = pk.label;
+                            nameCtl.text = e.label;
+                          });
+                        }),
+                      ),
                     ])));
                 final combo = e.auxAll;
                 final full = e.comboSize >= kJkMaxComboKeys;

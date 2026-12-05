@@ -33,6 +33,7 @@ import '../../models/platform_model.dart';
 part 'jakarta_icons.dart';
 part 'jakarta_editor.dart';
 part 'jakarta_panel.dart';
+part 'jakarta_presets.dart';
 
 /// Opens/closes the docked key panel; toggled from the remote page's bottom bar.
 final ValueNotifier<bool> jkPanelOpen = ValueNotifier(false);
@@ -758,6 +759,7 @@ class JkSender {
     }
     // A combination, pressed the way fingers do it: first key down, second
     // key down, …, main key down and up, then let go in reverse order.
+    if (await _mapCombo([...pre, if (k.key.isNotEmpty) k.key])) return;
     for (final m in pre) {
       _modDown(m);
       await Future.delayed(_gap);
@@ -772,6 +774,147 @@ class JkSender {
     for (final m in pre.reversed) {
       _modUp(m);
     }
+  }
+
+  /// Physical keys (USB HID usage) for map-mode sending.
+  static final Map<String, PhysicalKeyboardKey> _phys = () {
+    final m = <String, PhysicalKeyboardKey>{
+      'VK_CONTROL': PhysicalKeyboardKey.controlLeft,
+      'VK_SHIFT': PhysicalKeyboardKey.shiftLeft,
+      'VK_MENU': PhysicalKeyboardKey.altLeft,
+      'Meta': PhysicalKeyboardKey.metaLeft,
+      'RControl': PhysicalKeyboardKey.controlRight,
+      'RShift': PhysicalKeyboardKey.shiftRight,
+      'RAlt': PhysicalKeyboardKey.altRight,
+      'RWin': PhysicalKeyboardKey.metaRight,
+      'VK_CAPITAL': PhysicalKeyboardKey.capsLock,
+      'VK_ESCAPE': PhysicalKeyboardKey.escape,
+      'VK_TAB': PhysicalKeyboardKey.tab,
+      'VK_RETURN': PhysicalKeyboardKey.enter,
+      'VK_SPACE': PhysicalKeyboardKey.space,
+      'VK_BACK': PhysicalKeyboardKey.backspace,
+      'VK_DELETE': PhysicalKeyboardKey.delete,
+      'VK_INSERT': PhysicalKeyboardKey.insert,
+      'VK_UP': PhysicalKeyboardKey.arrowUp,
+      'VK_DOWN': PhysicalKeyboardKey.arrowDown,
+      'VK_LEFT': PhysicalKeyboardKey.arrowLeft,
+      'VK_RIGHT': PhysicalKeyboardKey.arrowRight,
+      'VK_HOME': PhysicalKeyboardKey.home,
+      'VK_END': PhysicalKeyboardKey.end,
+      'VK_PRIOR': PhysicalKeyboardKey.pageUp,
+      'VK_NEXT': PhysicalKeyboardKey.pageDown,
+      'VK_MINUS': PhysicalKeyboardKey.minus,
+      'VK_PLUS': PhysicalKeyboardKey.equal,
+      'VK_LBRACKET': PhysicalKeyboardKey.bracketLeft,
+      'VK_RBRACKET': PhysicalKeyboardKey.bracketRight,
+      'VK_BACKSLASH': PhysicalKeyboardKey.backslash,
+      'VK_SEMICOLON': PhysicalKeyboardKey.semicolon,
+      'VK_QUOTE': PhysicalKeyboardKey.quote,
+      'VK_COMMA': PhysicalKeyboardKey.comma,
+      'VK_SLASH': PhysicalKeyboardKey.slash,
+      'VK_SNAPSHOT': PhysicalKeyboardKey.printScreen,
+      'VK_PAUSE': PhysicalKeyboardKey.pause,
+      'VK_SCROLL': PhysicalKeyboardKey.scrollLock,
+      'Apps': PhysicalKeyboardKey.contextMenu,
+      'VK_ADD': PhysicalKeyboardKey.numpadAdd,
+      'VK_SUBTRACT': PhysicalKeyboardKey.numpadSubtract,
+      'VK_MULTIPLY': PhysicalKeyboardKey.numpadMultiply,
+      'VK_DIVIDE': PhysicalKeyboardKey.numpadDivide,
+      'VK_DECIMAL': PhysicalKeyboardKey.numpadDecimal,
+      'VK_ENTER': PhysicalKeyboardKey.numpadEnter,
+    };
+    const letters = [
+      PhysicalKeyboardKey.keyA, PhysicalKeyboardKey.keyB,
+      PhysicalKeyboardKey.keyC, PhysicalKeyboardKey.keyD,
+      PhysicalKeyboardKey.keyE, PhysicalKeyboardKey.keyF,
+      PhysicalKeyboardKey.keyG, PhysicalKeyboardKey.keyH,
+      PhysicalKeyboardKey.keyI, PhysicalKeyboardKey.keyJ,
+      PhysicalKeyboardKey.keyK, PhysicalKeyboardKey.keyL,
+      PhysicalKeyboardKey.keyM, PhysicalKeyboardKey.keyN,
+      PhysicalKeyboardKey.keyO, PhysicalKeyboardKey.keyP,
+      PhysicalKeyboardKey.keyQ, PhysicalKeyboardKey.keyR,
+      PhysicalKeyboardKey.keyS, PhysicalKeyboardKey.keyT,
+      PhysicalKeyboardKey.keyU, PhysicalKeyboardKey.keyV,
+      PhysicalKeyboardKey.keyW, PhysicalKeyboardKey.keyX,
+      PhysicalKeyboardKey.keyY, PhysicalKeyboardKey.keyZ,
+    ];
+    for (var i = 0; i < 26; i++) {
+      m['VK_${String.fromCharCode(65 + i)}'] = letters[i];
+    }
+    const digits = [
+      PhysicalKeyboardKey.digit0, PhysicalKeyboardKey.digit1,
+      PhysicalKeyboardKey.digit2, PhysicalKeyboardKey.digit3,
+      PhysicalKeyboardKey.digit4, PhysicalKeyboardKey.digit5,
+      PhysicalKeyboardKey.digit6, PhysicalKeyboardKey.digit7,
+      PhysicalKeyboardKey.digit8, PhysicalKeyboardKey.digit9,
+    ];
+    const numpad = [
+      PhysicalKeyboardKey.numpad0, PhysicalKeyboardKey.numpad1,
+      PhysicalKeyboardKey.numpad2, PhysicalKeyboardKey.numpad3,
+      PhysicalKeyboardKey.numpad4, PhysicalKeyboardKey.numpad5,
+      PhysicalKeyboardKey.numpad6, PhysicalKeyboardKey.numpad7,
+      PhysicalKeyboardKey.numpad8, PhysicalKeyboardKey.numpad9,
+    ];
+    for (var i = 0; i < 10; i++) {
+      m['VK_$i'] = digits[i];
+      m['VK_NUMPAD$i'] = numpad[i];
+    }
+    const fkeys = [
+      PhysicalKeyboardKey.f1, PhysicalKeyboardKey.f2, PhysicalKeyboardKey.f3,
+      PhysicalKeyboardKey.f4, PhysicalKeyboardKey.f5, PhysicalKeyboardKey.f6,
+      PhysicalKeyboardKey.f7, PhysicalKeyboardKey.f8, PhysicalKeyboardKey.f9,
+      PhysicalKeyboardKey.f10, PhysicalKeyboardKey.f11, PhysicalKeyboardKey.f12,
+    ];
+    for (var i = 0; i < 12; i++) {
+      m['VK_F${i + 1}'] = fkeys[i];
+    }
+    return m;
+  }();
+
+  Future<void> _mapChain = Future.value();
+
+  /// Sends a combination as physical key presses ("map" keyboard mode), the
+  /// way a real keyboard would. The computer then builds its own native key
+  /// events, so system shortcuts work: on a Mac, ⌃← (switch desktop) and
+  /// ⌃↑ need the Fn flag a real arrow key carries, which the legacy key
+  /// path does not set. Returns false if this path can't be used.
+  Future<bool> _mapCombo(List<String> codes) async {
+    if (codes.isEmpty || !codes.every(_phys.containsKey)) return false;
+    final sid = ffi.sessionId;
+    if (!bind.sessionIsKeyboardModeSupported(
+        sessionId: sid, mode: kKeyMapMode)) {
+      return false;
+    }
+    final done = Completer<void>();
+    final prev = _mapChain;
+    _mapChain = done.future;
+    await prev;
+    try {
+      final old = await bind.sessionGetKeyboardMode(sessionId: sid);
+      if (old != kKeyMapMode) {
+        await bind.sessionSetKeyboardMode(sessionId: sid, value: kKeyMapMode);
+      }
+      void hid(String c, bool down) => bind.sessionHandleFlutterKeyEvent(
+          sessionId: sid,
+          character: '',
+          usbHid: _phys[c]!.usbHidUsage & 0xFFFF,
+          lockModes: 0,
+          downOrUp: down);
+      for (var i = 0; i < codes.length; i++) {
+        hid(codes[i], true);
+        await Future.delayed(_gap);
+      }
+      for (final c in codes.reversed) {
+        hid(c, false);
+        await Future.delayed(_gap);
+      }
+      if (old != null && old != kKeyMapMode) {
+        await bind.sessionSetKeyboardMode(sessionId: sid, value: old);
+      }
+    } finally {
+      done.complete();
+    }
+    return true;
   }
 
   /// Holds [mods] down around a mouse click (e.g. Ctrl+click).
@@ -1842,7 +1985,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                _toolBtn(Icons.add, '添加', () => _addKey()),
+                _toolBtn(Icons.add, '添加', () => _openPresets(context)),
                 _toolBtn(Icons.dashboard_customize_outlined, '方案', _schemes),
                 _toolBtn(Icons.photo_size_select_large, '整体大小', _bulkStyle),
                 _toolBtn(Icons.restart_alt, '恢复默认', _resetDefaults),

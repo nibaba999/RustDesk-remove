@@ -26,6 +26,7 @@ import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/jakarta_keys.dart';
+import '../widgets/jakarta_quality.dart';
 
 final initText = '1' * 1024;
 
@@ -61,10 +62,24 @@ const kJkFitScreen = 'jk-fit-screen';
 /// is chosen. Returns a message for the user.
 Future<String> jkFitPhoneScreen(FFI ffi) async {
   final pi = ffi.ffiModel.pi;
+  final mq = MediaQueryData.fromView(ui.window);
+  // A screen already shaped like this phone (e.g. a Snug virtual screen on
+  // the Mac, or a virtual display made for it): just switch to it.
+  if (mq.size.height > 0 && pi.displays.length > 1) {
+    final want = mq.size.width / mq.size.height;
+    for (var i = 0; i < pi.displays.length; i++) {
+      final d = pi.displays[i];
+      if (d.height <= 0) continue;
+      if (((d.width / d.height) - want).abs() < 0.06) {
+        if (i == pi.currentDisplay) return '已经在与手机比例匹配的屏幕上';
+        openMonitorInTheSameTab(i, ffi, pi);
+        return '已切换到与手机比例匹配的屏幕 ${i + 1}（${d.width}x${d.height}）';
+      }
+    }
+  }
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
   if (display == null) return '请先选择单个显示器';
   if (!ffi.ffiModel.keyboard) return '没有控制权限，无法更改分辨率';
-  final mq = MediaQueryData.fromView(ui.window);
   final pw = mq.size.longestSide * mq.devicePixelRatio;
   final ph = mq.size.shortestSide * mq.devicePixelRatio;
   if (pw <= 0 || ph <= 0) return '无法读取手机屏幕尺寸';
@@ -804,10 +819,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         child: Stack(children: () {
           final paints = [
             ImagePaint(ffiModel: gFFI.ffiModel),
+            // Jakarta: always-on compact quality badge; tap for details.
             Positioned(
-              top: 10,
-              right: 10,
-              child: QualityMonitor(gFFI.qualityMonitorModel),
+              top: 6,
+              right: 6,
+              child: JkQualityBadge(ffi: gFFI),
             ),
             KeyHelpTools(
                 keyboardIsVisible: keyboardIsVisible,

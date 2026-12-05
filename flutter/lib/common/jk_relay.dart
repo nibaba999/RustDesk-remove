@@ -255,6 +255,23 @@ class JkRelayManager extends ChangeNotifier {
     }
   }
 
+  /// Probes [host]:[port] (4 TCP connects): median time, jitter, loss.
+  static Future<JkProbe> probeAddr(String host, int port) => _probe(host, port);
+
+  /// The relay this phone used for its last relayed connection.
+  JkRelay? get lastUsedRelay {
+    load();
+    final addr = bind.mainGetOptionSync(key: 'jk-relay-used');
+    if (addr.isEmpty) return null;
+    for (final r in relays) {
+      if (r.addr == addr || r.host == addr) return r;
+    }
+    final i = addr.lastIndexOf(':');
+    final host = i > 0 ? addr.substring(0, i) : addr;
+    final port = i > 0 ? int.tryParse(addr.substring(i + 1)) ?? kJkRelayPort : kJkRelayPort;
+    return JkRelay(id: '', name: host, host: host, port: port);
+  }
+
   static Future<JkProbe> _probe(String host, int port) async {
     const n = 4;
     final ok = <int>[];

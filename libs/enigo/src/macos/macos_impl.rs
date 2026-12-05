@@ -160,6 +160,34 @@ impl Enigo {
         }
     }
 
+    /// Flags a real keyboard puts on these keys' key-down events. macOS
+    /// system shortcuts are registered with them, e.g. "Move left a space" is
+    /// Control + Fn + Left Arrow, so a simulated Ctrl+Left without the Fn flag
+    /// does not switch desktops. (Only for key-down: on key-up they make Fn
+    /// stick, see rdev's workaround_fn.)
+    fn key_down_extra_flags(keycode: u16) -> CGEventFlags {
+        match keycode {
+            kVK_LeftArrow | kVK_RightArrow | kVK_UpArrow | kVK_DownArrow => {
+                CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagNumericPad
+            }
+            kVK_Home | kVK_End | kVK_PageUp | kVK_PageDown | kVK_ForwardDelete => {
+                CGEventFlags::CGEventFlagSecondaryFn
+            }
+            _ => CGEventFlags::CGEventFlagNull,
+        }
+    }
+
+    fn post_key_down(&self, event: CGEvent, keycode: u16) {
+        let extra = Self::key_down_extra_flags(keycode);
+        if extra == CGEventFlags::CGEventFlagNull || self.ignore_flags {
+            self.post(event, Some(keycode));
+            return;
+        }
+        event.set_flags(self.flags | extra);
+        event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
+        event.post(CGEventTapLocation::HID);
+    }
+
     fn post_event(&self, event: CGEvent, force_flags: bool) {
         if !self.ignore_flags && (force_flags || self.flags != CGEventFlags::CGEventFlagNull) {
             event.set_flags(self.flags);
@@ -441,7 +469,7 @@ impl KeyboardControllable for Enigo {
 
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), keycode, true) {
-                self.post(event, Some(keycode));
+                self.post_key_down(event, keycode);
             }
 
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), keycode, false) {
@@ -457,7 +485,7 @@ impl KeyboardControllable for Enigo {
         }
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, true) {
-                self.post(event, Some(code));
+                self.post_key_down(event, code);
             }
         }
         Ok(())
