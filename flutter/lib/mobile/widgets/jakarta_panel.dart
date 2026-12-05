@@ -19,11 +19,11 @@ class _PK {
   final int dir;
   final double flex;
 
-  _PK.key(JkKey key, {this.flex = 1})
+  _PK.key(JkKey key, {this.flex = 1, String? text})
       : kind = _PKind.key,
         k = key,
         mod = '',
-        label = key.label,
+        label = text ?? key.label,
         dir = 0;
   _PK.mod(this.mod, this.label, {this.flex = 1})
       : kind = _PKind.mod,
@@ -336,7 +336,7 @@ extension _JkPanel on _JakartaKeysOverlayState {
   Future<void> _sendText() async {
     final ctl = TextEditingController();
     _set(() => _textOpen = true);
-    final res = await showDialog<int>(
+    final res = await jkWithLocalInput(() => showDialog<int>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
@@ -365,7 +365,7 @@ extension _JkPanel on _JakartaKeysOverlayState {
               child: const Text('发送')),
         ],
       ),
-    );
+    ));
     if (mounted) _set(() => _textOpen = false);
     final text = ctl.text;
     if (res == null || res == 0 || !_sender._allowed) return;
@@ -470,6 +470,12 @@ extension _JkPanel on _JakartaKeysOverlayState {
     return (l, r);
   }
 
+  /// A user key in the 「我的」 grid, labelled like the floating key.
+  _PK _mineKey(JkKey k) {
+    final t = _title(k);
+    return _PK.key(k, text: t.isEmpty ? k.describe(_isMac) : t);
+  }
+
   Widget _pMine(bool landscape) {
     final keys = _keys;
     Widget tool(IconData icon, String text, VoidCallback onTap,
@@ -505,7 +511,7 @@ extension _JkPanel on _JakartaKeysOverlayState {
                       child: Padding(
                         padding: const EdgeInsets.all(2),
                         child: Stack(children: [
-                          Positioned.fill(child: _pFace(_PK.key(k))),
+                          Positioned.fill(child: _pFace(_mineKey(k))),
                           Positioned.fill(
                             child: DecoratedBox(
                               decoration: BoxDecoration(
@@ -518,11 +524,11 @@ extension _JkPanel on _JakartaKeysOverlayState {
                         ]),
                       ),
                     )
-                  : k.type == JkType.scroll
+                  : (k.type == JkType.scroll || k.type == JkType.joystick)
                       ? Padding(
                           padding: const EdgeInsets.all(2),
-                          child: _pFace(_PK.key(k)))
-                      : _pButton(_PK.key(k)),
+                          child: _pFace(_mineKey(k)))
+                      : _pButton(_mineKey(k)),
             ),
           for (var j = row.length; j < cols; j++) const Expanded(child: SizedBox()),
         ]),

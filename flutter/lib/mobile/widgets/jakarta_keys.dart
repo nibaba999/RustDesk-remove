@@ -2,33 +2,98 @@
 //
 // - Keys float above the remote image; touches outside them still reach the
 //   normal touch/trackpad handling underneath.
+// - Key kinds: keyboard keys and shortcuts, mouse buttons, a scroll wheel,
+//   a slide button (scroll / arrows / page / zoom), a joystick (arrows or
+//   WASD), a touch/trackpad mode switch and the phone keyboard.
+// - Each key has a size level (1-10), opacity, colour, shape and an icon
+//   (picked automatically from what the key does, or chosen by hand).
 // - An edge switch shows/hides the keys (tap) and enters edit mode (long
-//   press). It can be dragged and snaps to the nearest screen edge.
-// - Layouts are stored per peer id and per orientation.
+//   press). In edit mode a tap selects a key (quick size/opacity panel), a
+//   second tap opens the full editor, dragging moves it.
+// - Layouts are stored per peer id and per orientation, and can be saved as
+//   named schemes, shared as text codes and loaded from built-in templates.
 // - A docked key panel (jakarta_panel.dart) holds the common shortcuts, a
 //   full keyboard with sticky modifiers, function keys and the user's own
-//   keys. Custom keys can also float on the remote image.
+//   keys.
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show zlib;
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../common.dart';
 import '../../consts.dart';
 import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 
+part 'jakarta_icons.dart';
+part 'jakarta_editor.dart';
 part 'jakarta_panel.dart';
 
 /// Opens/closes the docked key panel; toggled from the remote page's bottom bar.
 final ValueNotifier<bool> jkPanelOpen = ValueNotifier(false);
 
-enum JkType { key, mouse, scroll }
+/// How many of our own text fields (key editor, send-text dialog...) are
+/// open. While it is above zero the remote page must not grab the input
+/// method for remote typing, so the phone keyboard types into our field.
+final ValueNotifier<int> jkLocalTextInput = ValueNotifier(0);
+
+/// Runs [body] (which shows a dialog or sheet with a text field) with the
+/// phone keyboard routed to our own fields instead of the remote computer.
+Future<T> jkWithLocalInput<T>(Future<T> Function() body) async {
+  jkLocalTextInput.value += 1;
+  if (isAndroid) {
+    // The remote page sets FLAG_ALT_FOCUSABLE_IM once the picture arrives,
+    // which keeps the input method away from every text field.
+    await gFFI.invokeMethod('enable_soft_keyboard', true);
+  }
+  try {
+    return await body();
+  } finally {
+    jkLocalTextInput.value = math.max(0, jkLocalTextInput.value - 1);
+    if (jkLocalTextInput.value == 0) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      if (isAndroid) gFFI.invokeMethod('enable_soft_keyboard', false);
+    }
+  }
+}
+
+/// `scroll` is the slide button (the name is kept for saved layouts).
+enum JkType { key, mouse, scroll, wheel, joystick, mode, keyboard }
 
 enum JkTrigger { tap, hold, toggle }
+
+const Map<JkType, String> kJkTypeNames = {
+  JkType.key: '按键/快捷键',
+  JkType.mouse: '鼠标按键',
+  JkType.wheel: '滚轮',
+  JkType.scroll: '滑动条',
+  JkType.joystick: '摇杆',
+  JkType.mode: '触控板/触屏切换',
+  JkType.keyboard: '手机键盘',
+};
+
+const kJkColors = [
+  Color(0xFF1E2329),
+  Color(0xFF2E6FD0),
+  Color(0xFF2E9E5B),
+  Color(0xFFD04545),
+  Color(0xFFE08A2E),
+  Color(0xFF7A52C7),
+  Color(0xFF2A9DA8),
+  Color(0xFFF2F3F5),
+];
+const kJkColorNames = ['深灰', '蓝', '绿', '红', '橙', '紫', '青', '白'];
+const kJkShapeNames = ['圆角', '圆形', '胶囊', '方形'];
+const kJkSlideNames = ['上下滚动', '左右滚动', '↑↓ 方向键', '←→ 方向键', '翻页', '缩放画面'];
+const kJkIconModeNames = ['图标+文字', '仅图标', '仅文字'];
+const kJkMaxKeys = 40;
+const kJkIconWithText = 0, kJkIconOnly = 1, kJkTextOnly = 2;
+const _kJkLit = Color(0xFF2E7ADB);
 
 /// Key names understood by `sessionInputKey` (see KEY_MAP in src/client.rs).
 const List<MapEntry<String, String>> kJkMainKeys = [
@@ -98,6 +163,10 @@ const List<MapEntry<String, String>> kJkMainKeys = [
   MapEntry('VK_F12', 'F12'),
 ];
 
+final Map<String, String> _kJkKeyNames = {
+  for (final e in kJkMainKeys) e.key: e.value,
+};
+
 const _kModCtrl = 'VK_CONTROL';
 const _kModShift = 'VK_SHIFT';
 const _kModAlt = 'VK_MENU';
@@ -105,6 +174,8 @@ const _kModMeta = 'Meta';
 
 class JkKey {
   String id;
+
+  /// Shown name; empty means automatic (from what the key does).
   String label;
   JkType type;
   String key;
@@ -121,7 +192,7 @@ class JkKey {
   double x;
   double y;
 
-  /// Size in logical pixels.
+  /// Size in logical pixels, derived from [size].
   double w;
   double h;
   double opacity;
@@ -129,9 +200,27 @@ class JkKey {
   /// Shown floating on the remote image (otherwise only in the panel).
   bool float;
 
+  /// Size level 1..10; 0 = derive from [w]/[h] (older layouts).
+  int size;
+
+  /// "" automatic, "none" text only, otherwise an icon id.
+  String icon;
+  int iconMode;
+  int color;
+  int shape;
+
+  /// Wheel: 0 two-way (top half up, bottom half down), 1 up, -1 down.
+  int wheel;
+
+  /// Slide button output, index into [kJkSlideNames].
+  int slide;
+
+  /// Joystick: 0 arrow keys, 1 WASD.
+  int stick;
+
   JkKey({
     required this.id,
-    required this.label,
+    this.label = '',
     this.type = JkType.key,
     this.key = '',
     this.ctrl = false,
@@ -144,11 +233,21 @@ class JkKey {
     this.clicks = 1,
     this.x = 0.1,
     this.y = 0.1,
-    this.w = 52,
-    this.h = 40,
-    this.opacity = 0.75,
+    this.w = 36,
+    this.h = 36,
+    this.opacity = 0.8,
     this.float = true,
-  });
+    this.size = 4,
+    this.icon = '',
+    this.iconMode = kJkIconWithText,
+    this.color = 0,
+    this.shape = 0,
+    this.wheel = 0,
+    this.slide = 0,
+    this.stick = 0,
+  }) {
+    normalize();
+  }
 
   List<String> get mods => [
         if (ctrl) _kModCtrl,
@@ -156,6 +255,98 @@ class JkKey {
         if (alt) _kModAlt,
         if (meta) _kModMeta,
       ];
+
+  bool get horizontalSlide => slide == 1 || slide == 3;
+
+  bool get isArrow =>
+      type == JkType.key &&
+      !ctrl &&
+      !shift &&
+      !alt &&
+      !meta &&
+      const ['VK_UP', 'VK_DOWN', 'VK_LEFT', 'VK_RIGHT'].contains(key);
+
+  String get mainName => _kJkKeyNames[key] ?? '';
+
+  static double _base(int level) => 20.0 + 4 * level.clamp(1, 10);
+
+  /// Width and height in logical pixels for a size level.
+  static Size dims(JkType type, int level, bool horizontal) {
+    final b = _base(level);
+    switch (type) {
+      case JkType.wheel:
+        return Size((b * 0.8).roundToDouble(), (b * 1.4).roundToDouble());
+      case JkType.joystick:
+        final d = (b * 2.3).roundToDouble();
+        return Size(d, d);
+      case JkType.scroll:
+        final across = (b * 0.8).roundToDouble() + 20;
+        final along = (b * 2.4).roundToDouble() + 20;
+        return horizontal ? Size(along, across) : Size(across, along);
+      default:
+        return Size(b, b);
+    }
+  }
+
+  static int levelFor(JkType type, double w, double h) {
+    double base;
+    switch (type) {
+      case JkType.wheel:
+        base = h / 1.4;
+        break;
+      case JkType.joystick:
+        base = w / 2.3;
+        break;
+      case JkType.scroll:
+        base = (math.max(w, h) - 20) / 2.4;
+        break;
+      default:
+        base = math.max(w, h);
+    }
+    return ((base - 20) / 4).round().clamp(1, 10);
+  }
+
+  /// Resolves the size level, recomputes w/h from it and snaps opacity.
+  void normalize() {
+    if (size < 1 || size > 10) size = levelFor(type, w, h);
+    final d = dims(type, size, horizontalSlide);
+    w = d.width;
+    h = d.height;
+    opacity = ((opacity * 10).round() / 10).clamp(0.1, 1.0);
+  }
+
+  /// What the key does, in words (also the automatic name).
+  String describe(bool mac) {
+    switch (type) {
+      case JkType.mouse:
+        final b = mouse == MouseButtons.right
+            ? '右键'
+            : mouse == MouseButtons.wheel
+                ? '中键'
+                : '左键';
+        return (clicks == 2 ? '双击' : clicks == 3 ? '三击' : '') + b;
+      case JkType.wheel:
+        return wheel == 0 ? '滚轮' : (wheel > 0 ? '滚轮↑' : '滚轮↓');
+      case JkType.mode:
+        return '触控板/触屏';
+      case JkType.keyboard:
+        return '键盘';
+      case JkType.scroll:
+        return const ['滚动', '横向滚动', '↑↓', '←→', '翻页', '缩放'][slide.clamp(0, 5)];
+      case JkType.joystick:
+        return stick == 1 ? 'WASD' : '方向';
+      case JkType.key:
+        final parts = <String>[
+          if (ctrl) mac ? '⌃' : 'Ctrl',
+          if (alt) mac ? '⌥' : 'Alt',
+          if (shift) mac ? '⇧' : 'Shift',
+          if (meta) mac ? '⌘' : 'Win',
+        ];
+        if (key.isNotEmpty) parts.add(mainName);
+        if (parts.isEmpty) return '—';
+        return mac ? parts.join() : parts.join('+');
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -176,11 +367,21 @@ class JkKey {
         'h': h,
         'opacity': opacity,
         'float': float,
+        'size': size,
+        'icon': icon,
+        'iconMode': iconMode,
+        'color': color,
+        'shape': shape,
+        'wheel': wheel,
+        'slide': slide,
+        'stick': stick,
       };
+
+  JkKey copy() => JkKey.fromJson(toJson());
 
   /// A copy with extra modifiers turned on (same id).
   JkKey withMods(Iterable<String> extra) {
-    final k = JkKey.fromJson(toJson());
+    final k = copy();
     for (final m in extra) {
       if (m == _kModCtrl) k.ctrl = true;
       if (m == _kModShift) k.shift = true;
@@ -188,6 +389,36 @@ class JkKey {
       if (m == _kModMeta) k.meta = true;
     }
     return k;
+  }
+
+  /// Copies everything but the id from [o].
+  void assign(JkKey o) {
+    final c = o.copy();
+    label = c.label;
+    type = c.type;
+    key = c.key;
+    ctrl = c.ctrl;
+    shift = c.shift;
+    alt = c.alt;
+    meta = c.meta;
+    trigger = c.trigger;
+    repeat = c.repeat;
+    mouse = c.mouse;
+    clicks = c.clicks;
+    x = c.x;
+    y = c.y;
+    w = c.w;
+    h = c.h;
+    opacity = c.opacity;
+    float = c.float;
+    size = c.size;
+    icon = c.icon;
+    iconMode = c.iconMode;
+    color = c.color;
+    shape = c.shape;
+    wheel = c.wheel;
+    slide = c.slide;
+    stick = c.stick;
   }
 
   static T _enum<T extends Enum>(List<T> values, dynamic name, T fallback) {
@@ -198,28 +429,134 @@ class JkKey {
   }
 
   static double _d(dynamic v, double fallback) =>
-      v is num ? v.toDouble() : fallback;
+      v is num && v.isFinite ? v.toDouble() : fallback;
+  static int _i(dynamic v, int fallback, int lo, int hi) =>
+      (v is num ? v.toInt() : fallback).clamp(lo, hi);
 
-  factory JkKey.fromJson(Map<String, dynamic> m) => JkKey(
-        id: (m['id'] ?? '').toString(),
-        label: (m['label'] ?? '').toString(),
-        type: _enum(JkType.values, m['type'], JkType.key),
-        key: (m['key'] ?? '').toString(),
-        ctrl: m['ctrl'] == true,
-        shift: m['shift'] == true,
-        alt: m['alt'] == true,
-        meta: m['meta'] == true,
-        trigger: _enum(JkTrigger.values, m['trigger'], JkTrigger.tap),
-        repeat: m['repeat'] == true,
-        mouse: _enum(MouseButtons.values, m['mouse'], MouseButtons.left),
-        clicks: (m['clicks'] is int) ? m['clicks'] as int : 1,
-        x: _d(m['x'], 0.1),
-        y: _d(m['y'], 0.1),
-        w: _d(m['w'], 52),
-        h: _d(m['h'], 40),
-        opacity: _d(m['opacity'], 0.75),
-        float: m['float'] != false,
-      );
+  factory JkKey.fromJson(Map<String, dynamic> m) {
+    var icon = (m['icon'] ?? '').toString();
+    if (icon.isNotEmpty &&
+        icon != 'none' &&
+        icon != 'cap' &&
+        jkIconDef(icon) == null) {
+      icon = '';
+    }
+    final key = (m['key'] ?? '').toString();
+    var label = (m['label'] ?? '').toString();
+    if (label.length > 12) label = label.substring(0, 12);
+    return JkKey(
+      id: (m['id'] ?? '').toString(),
+      label: label,
+      type: _enum(JkType.values, m['type'], JkType.key),
+      key: _kJkKeyNames.containsKey(key) ? key : '',
+      ctrl: m['ctrl'] == true,
+      shift: m['shift'] == true,
+      alt: m['alt'] == true,
+      meta: m['meta'] == true,
+      trigger: _enum(JkTrigger.values, m['trigger'], JkTrigger.tap),
+      repeat: m['repeat'] == true,
+      mouse: _enum(MouseButtons.values, m['mouse'], MouseButtons.left),
+      clicks: _i(m['clicks'], 1, 1, 3),
+      x: _d(m['x'], 0.1).clamp(0.0, 1.0),
+      y: _d(m['y'], 0.1).clamp(0.0, 1.0),
+      w: _d(m['w'], 36).clamp(16.0, 400.0),
+      h: _d(m['h'], 36).clamp(16.0, 400.0),
+      opacity: _d(m['opacity'], 0.8),
+      float: m['float'] != false,
+      size: _i(m['size'], 0, 0, 10),
+      icon: icon,
+      iconMode: _i(m['iconMode'], kJkIconWithText, 0, 2),
+      color: _i(m['color'], 0, 0, kJkColors.length - 1),
+      shape: _i(m['shape'], 0, 0, 3),
+      wheel: _i(m['wheel'], 0, -1, 1),
+      slide: _i(m['slide'], 0, 0, 5),
+      stick: _i(m['stick'], 0, 0, 1),
+    );
+  }
+}
+
+/// A ready-made shortcut for the key editor.
+class JkCombo {
+  final String name;
+  final String key;
+  final bool ctrl, shift, alt, meta;
+  const JkCombo(this.name, this.key,
+      {this.ctrl = false, this.shift = false, this.alt = false, this.meta = false});
+}
+
+List<JkCombo> jkCombos(bool mac) {
+  final list = <JkCombo>[];
+  if (mac) {
+    list.addAll(const [
+      JkCombo('复制', 'VK_C', meta: true),
+      JkCombo('粘贴', 'VK_V', meta: true),
+      JkCombo('剪切', 'VK_X', meta: true),
+      JkCombo('撤销', 'VK_Z', meta: true),
+      JkCombo('重做', 'VK_Z', meta: true, shift: true),
+      JkCombo('全选', 'VK_A', meta: true),
+      JkCombo('保存', 'VK_S', meta: true),
+      JkCombo('查找', 'VK_F', meta: true),
+      JkCombo('切换应用', 'VK_TAB', meta: true),
+      JkCombo('关闭窗口', 'VK_W', meta: true),
+      JkCombo('退出应用', 'VK_Q', meta: true),
+      JkCombo('新建标签', 'VK_T', meta: true),
+      JkCombo('刷新', 'VK_R', meta: true),
+      JkCombo('Spotlight', 'VK_SPACE', meta: true),
+      JkCombo('区域截图', 'VK_4', meta: true, shift: true),
+      JkCombo('全屏截图', 'VK_3', meta: true, shift: true),
+      JkCombo('强制退出', 'VK_ESCAPE', meta: true, alt: true),
+      JkCombo('锁屏', 'VK_Q', meta: true, ctrl: true),
+      JkCombo('调度中心', 'VK_UP', ctrl: true),
+      JkCombo('移到废纸篓', 'VK_BACK', meta: true),
+      JkCombo('行首', 'VK_LEFT', meta: true),
+      JkCombo('行尾', 'VK_RIGHT', meta: true),
+      JkCombo('按词左移', 'VK_LEFT', alt: true),
+      JkCombo('按词右移', 'VK_RIGHT', alt: true),
+    ]);
+  } else {
+    list.addAll(const [
+      JkCombo('复制', 'VK_C', ctrl: true),
+      JkCombo('粘贴', 'VK_V', ctrl: true),
+      JkCombo('剪切', 'VK_X', ctrl: true),
+      JkCombo('撤销', 'VK_Z', ctrl: true),
+      JkCombo('重做', 'VK_Y', ctrl: true),
+      JkCombo('全选', 'VK_A', ctrl: true),
+      JkCombo('保存', 'VK_S', ctrl: true),
+      JkCombo('查找', 'VK_F', ctrl: true),
+      JkCombo('切换应用', 'VK_TAB', alt: true),
+      JkCombo('关闭标签', 'VK_W', ctrl: true),
+      JkCombo('关闭窗口', 'VK_F4', alt: true),
+      JkCombo('新建标签', 'VK_T', ctrl: true),
+      JkCombo('刷新', 'VK_F5'),
+      JkCombo('开始菜单', '', meta: true),
+      JkCombo('显示桌面', 'VK_D', meta: true),
+      JkCombo('资源管理器', 'VK_E', meta: true),
+      JkCombo('运行', 'VK_R', meta: true),
+      JkCombo('锁屏', 'VK_L', meta: true),
+      JkCombo('截图', 'VK_S', meta: true, shift: true),
+      JkCombo('任务管理器', 'VK_ESCAPE', ctrl: true, shift: true),
+      JkCombo('行首', 'VK_HOME'),
+      JkCombo('行尾', 'VK_END'),
+      JkCombo('按词左移', 'VK_LEFT', ctrl: true),
+      JkCombo('按词右移', 'VK_RIGHT', ctrl: true),
+    ]);
+  }
+  for (var f = 1; f <= 12; f++) {
+    list.add(JkCombo('F$f', 'VK_F$f'));
+  }
+  for (final k in const [
+    'VK_ESCAPE',
+    'VK_RETURN',
+    'VK_TAB',
+    'VK_SPACE',
+    'VK_BACK',
+    'VK_DELETE',
+    'VK_PRIOR',
+    'VK_NEXT'
+  ]) {
+    list.add(JkCombo(_kJkKeyNames[k]!, k));
+  }
+  return list;
 }
 
 /// Sends key and mouse events for the overlay and remembers everything that
@@ -230,11 +567,10 @@ class JkSender {
 
   JkSender(this.ffi);
 
-  bool get _allowed =>
-      ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
+  bool get _allowed => ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
 
-  void _raw(String name, {required bool down, required bool press,
-      List<String> mods = const []}) {
+  void _raw(String name,
+      {required bool down, required bool press, List<String> mods = const []}) {
     bind.sessionInputKey(
       sessionId: ffi.sessionId,
       name: name,
@@ -330,9 +666,21 @@ class JkSender {
     ffi.inputModel.tapUp(k.mouse);
   }
 
+  /// Positive scrolls up.
   void scroll(int steps) {
     if (!_allowed || steps == 0) return;
     ffi.inputModel.scroll(steps);
+  }
+
+  void hscroll(int steps) {
+    if (!_allowed || steps == 0) return;
+    bind.sessionSendMouse(
+        sessionId: ffi.sessionId,
+        msg: jsonEncode({'type': 'wheel', 'x': '$steps', 'y': '0'}));
+  }
+
+  void zoom(double factor, Offset focal) {
+    ffi.canvasModel.updateScale(factor, focal);
   }
 }
 
@@ -357,13 +705,31 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   List<JkKey> _keys = [];
   bool _visible = true;
   bool _editing = false;
+  String? _selected;
   String? _loadedFor;
   Size _size = Size.zero;
 
   /// Release callbacks of keys that are currently pressed, by key id.
   final Map<String, VoidCallback> _held = {};
   final Map<String, Timer> _repeatTimers = {};
-  final Map<String, double> _scrollAccum = {};
+
+  // Transient touch state of wheels, slide buttons and joysticks.
+  final Map<String, int> _wheelHalf = {};
+  final Map<String, double> _wheelStart = {};
+  final Map<String, int> _wheelSent = {};
+  final Set<String> _wheelDragging = {};
+  final Map<String, double> _slideLast = {};
+  final Map<String, int> _slideTime = {};
+  final Map<String, double> _slideVel = {};
+  final Map<String, double> _slideLines = {};
+  final Map<String, double> _slidePhase = {};
+  final Map<String, int> _slideTicks = {};
+  final Map<String, Offset> _knob = {};
+  final Map<String, List<bool>> _stickDown = {};
+
+  // Edit mode drag start.
+  Offset? _dragStart;
+  Offset? _dragOrigin;
 
   /// Edge switch position as a fraction of the overlay size.
   Offset _switchPos = const Offset(1, 0.45);
@@ -383,13 +749,14 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   final Map<String, DateTime> _modTapAt = {};
   static const _panelKey = 'jk-panel';
 
-  bool get _isMac =>
-      widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
+  bool get _isMac => widget.ffi.ffiModel.pi.platform == kPeerPlatformMacOS;
 
-  String get _orient =>
-      _size.height >= _size.width ? 'portrait' : 'landscape';
+  bool get _touchMode => widget.ffi.ffiModel.touchMode;
 
-  String get _layoutKey => 'jk-keys-${widget.peerId}-$_orient';
+  String get _orient => _size.height >= _size.width ? 'portrait' : 'landscape';
+
+  String _layoutKeyFor(String orient) => 'jk-keys-${widget.peerId}-$orient';
+  String get _layoutKey => _layoutKeyFor(_orient);
   String get _visibleKey => 'jk-visible-${widget.peerId}';
   static const _switchKey = 'jk-switch';
 
@@ -404,8 +771,8 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       final s = bind.mainGetLocalOption(key: _switchKey);
       if (s.isNotEmpty) {
         final m = jsonDecode(s) as Map<String, dynamic>;
-        _switchPos = Offset(
-            (m['x'] as num).toDouble(), (m['y'] as num).toDouble());
+        _switchPos =
+            Offset((m['x'] as num).toDouble(), (m['y'] as num).toDouble());
       }
     } catch (_) {}
   }
@@ -436,6 +803,11 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     for (final r in releases) {
       r();
     }
+    _wheelHalf.clear();
+    _wheelDragging.clear();
+    _knob.clear();
+    _stickDown.clear();
+    _slideVel.clear();
   }
 
   // ---------------------------------------------------------------- storage
@@ -445,17 +817,20 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     final key = _layoutKey;
     if (_loadedFor == key) return;
     _releaseAll();
+    _selected = null;
     _loadedFor = key;
-    _keys = _load(key) ?? _defaults(size);
+    _keys = _loadList(key) ?? _defaults(_orient == 'landscape', size);
   }
 
-  List<JkKey>? _load(String key) {
+  List<JkKey>? _loadList(String key) {
     final s = bind.mainGetLocalOption(key: key);
     if (s.isEmpty) return null;
     try {
       final list = jsonDecode(s) as List<dynamic>;
       return list
           .map((e) => JkKey.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((k) => k.id.isNotEmpty)
+          .take(kJkMaxKeys)
           .toList();
     } catch (_) {
       return null;
@@ -476,122 +851,190 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   }
 
   int _seq = 0;
-  String _newId() =>
-      '${DateTime.now().microsecondsSinceEpoch}-${_seq++}';
+  String _newId() => 'k${DateTime.now().microsecondsSinceEpoch}-${_seq++}';
 
-  List<JkKey> _defaults(Size size) {
-    final w = math.max(size.width, 1.0);
-    final h = math.max(size.height, 1.0);
-    double fx(double px) => (px / w).clamp(0.0, 0.95);
-    double fy(double py) => (py / h).clamp(0.0, 0.95);
-    final mac = _isMac;
-    final keys = <JkKey>[];
-    void add(JkKey k) => keys.add(k);
-    var y = 70.0;
-    JkKey left(String label, {String key = '', bool ctrl = false,
-        bool alt = false, bool meta = false, JkTrigger trigger = JkTrigger.tap}) {
-      final k = JkKey(
-          id: _newId(),
-          label: label,
-          key: key,
-          ctrl: ctrl,
-          alt: alt,
-          meta: meta,
-          trigger: trigger,
-          x: fx(10),
-          y: fy(y));
-      y += 48;
-      return k;
-    }
+  /// Size of the overlay in the given orientation.
+  Size _sizeFor(bool landscape) {
+    final s = _size;
+    final isLand = s.width > s.height;
+    return isLand == landscape ? s : Size(s.height, s.width);
+  }
 
-    add(left('Esc', key: 'VK_ESCAPE'));
-    if (mac) {
-      add(left('⌘C', key: 'VK_C', meta: true));
-      add(left('⌘V', key: 'VK_V', meta: true));
-      add(left('⌘Tab', key: 'VK_TAB', meta: true));
-      add(left('⌘', meta: true, trigger: JkTrigger.toggle));
-    } else {
-      add(left('Ctrl+C', key: 'VK_C', ctrl: true));
-      add(left('Ctrl+V', key: 'VK_V', ctrl: true));
-      add(left('Alt+Tab', key: 'VK_TAB', alt: true));
-      add(left('Ctrl', ctrl: true, trigger: JkTrigger.toggle));
-    }
-    // Mouse buttons, bottom left.
-    add(JkKey(
-        id: _newId(),
-        label: '左键',
-        type: JkType.mouse,
-        mouse: MouseButtons.left,
-        trigger: JkTrigger.hold,
-        x: fx(10),
-        y: fy(h - 100),
-        w: 60,
-        h: 48));
-    add(JkKey(
-        id: _newId(),
-        label: '右键',
-        type: JkType.mouse,
-        mouse: MouseButtons.right,
-        x: fx(78),
-        y: fy(h - 100),
-        w: 60,
-        h: 48));
-    // Scroll strip, right side.
-    add(JkKey(
-        id: _newId(),
-        label: '滚动',
-        type: JkType.scroll,
-        x: fx(w - 58),
-        y: fy(h * 0.22),
-        w: 46,
-        h: 130));
-    // Arrow cluster, bottom right.
-    JkKey arrow(String label, String key, double px, double py) => JkKey(
+  /// Places [k] so its centre sits at ([cx], [cy]) fractions of [s].
+  JkKey _at(JkKey k, double cx, double cy, Size s) {
+    k.normalize();
+    final w = math.max(s.width, 1.0), h = math.max(s.height, 1.0);
+    k.x = ((cx * w - k.w / 2) / w).clamp(0.0, math.max(0.0, 1 - k.w / w));
+    k.y = ((cy * h - k.h / 2) / h).clamp(0.0, math.max(0.0, 1 - k.h / h));
+    return k;
+  }
+
+  JkKey _kKey(String label, String key, bool hold,
+      {bool ctrl = false,
+      bool shift = false,
+      bool alt = false,
+      bool meta = false,
+      int size = 4}) {
+    return JkKey(
         id: _newId(),
         label: label,
         key: key,
-        trigger: JkTrigger.hold,
-        repeat: true,
-        x: fx(px),
-        y: fy(py),
-        w: 46,
-        h: 42);
-    add(arrow('↑', 'VK_UP', w - 108, h - 150));
-    add(arrow('←', 'VK_LEFT', w - 158, h - 102));
-    add(arrow('↓', 'VK_DOWN', w - 108, h - 102));
-    add(arrow('→', 'VK_RIGHT', w - 58, h - 102));
+        ctrl: ctrl,
+        shift: shift,
+        alt: alt,
+        meta: meta,
+        trigger: hold ? JkTrigger.hold : JkTrigger.tap,
+        repeat: hold,
+        size: size);
+  }
+
+  JkKey _kSpecial(JkType t, {int size = 4}) =>
+      JkKey(id: _newId(), type: t, size: size);
+
+  JkKey _kMouse(MouseButtons b, {int size = 4}) => JkKey(
+      id: _newId(),
+      type: JkType.mouse,
+      mouse: b,
+      trigger: JkTrigger.hold,
+      color: 1,
+      size: size);
+
+  /// Platform default: mode switch, Esc, copy, paste, app switch, a scroll
+  /// slider, mouse buttons and arrows.
+  List<JkKey> _defaults(bool landscape, Size s) {
+    final mac = _isMac;
+    final keys = <JkKey>[];
+    void add(JkKey k, double cx, double cy) => keys.add(_at(k, cx, cy, s));
+    final copy = mac
+        ? _kKey('', 'VK_C', false, meta: true)
+        : _kKey('', 'VK_C', false, ctrl: true);
+    final paste = mac
+        ? _kKey('', 'VK_V', false, meta: true)
+        : _kKey('', 'VK_V', false, ctrl: true);
+    final sw = mac
+        ? _kKey('', 'VK_TAB', false, meta: true)
+        : _kKey('', 'VK_TAB', false, alt: true);
+    final slider = _kSpecial(JkType.scroll)..opacity = 0.6;
+    if (landscape) {
+      add(_kSpecial(JkType.mode), .05, .30);
+      add(_kKey('', 'VK_ESCAPE', false), .05, .44);
+      add(copy, .05, .58);
+      add(paste, .05, .72);
+      add(sw, .05, .86);
+      add(slider, .95, .32);
+      add(_kMouse(MouseButtons.left), .84, .58);
+      add(_kMouse(MouseButtons.right), .95, .58);
+      add(_kKey('', 'VK_UP', true), .88, .74);
+      add(_kKey('', 'VK_LEFT', true), .81, .88);
+      add(_kKey('', 'VK_DOWN', true), .88, .88);
+      add(_kKey('', 'VK_RIGHT', true), .95, .88);
+    } else {
+      add(_kSpecial(JkType.mode), .10, .80);
+      add(_kKey('', 'VK_ESCAPE', false), .26, .80);
+      add(copy, .10, .90);
+      add(paste, .26, .90);
+      add(sw, .42, .90);
+      add(_kMouse(MouseButtons.left), .10, .70);
+      add(_kMouse(MouseButtons.right), .26, .70);
+      add(slider, .50, .75);
+      add(_kKey('', 'VK_UP', true), .80, .80);
+      add(_kKey('', 'VK_LEFT', true), .66, .90);
+      add(_kKey('', 'VK_DOWN', true), .80, .90);
+      add(_kKey('', 'VK_RIGHT', true), .94, .90);
+    }
     return keys;
   }
 
   // ---------------------------------------------------------------- input
 
-  void _onDown(JkKey k) {
+  void _onDown(JkKey k, {int wheelDir = 1}) {
     HapticFeedback.lightImpact();
-    switch (k.trigger) {
-      case JkTrigger.tap:
-        if (k.type == JkType.mouse) {
-          _sender.mouseTap(k);
-        } else {
-          _sender.keyTap(k);
+    switch (k.type) {
+      case JkType.key:
+      case JkType.mouse:
+        switch (k.trigger) {
+          case JkTrigger.tap:
+            if (k.type == JkType.mouse) {
+              _sender.mouseTap(k);
+            } else {
+              _sender.keyTap(k);
+            }
+            _held[k.id] = () {}; // lit while the finger is down
+            break;
+          case JkTrigger.hold:
+            _press(k);
+            break;
+          case JkTrigger.toggle:
+            if (_held.containsKey(k.id)) {
+              _release(k.id);
+            } else {
+              _press(k);
+            }
+            break;
         }
         break;
-      case JkTrigger.hold:
-        _press(k);
+      case JkType.wheel:
+        _sender.scroll(wheelDir);
+        _held[k.id] = () {};
+        _repeatTimers[k.id]?.cancel();
+        _repeatTimers[k.id] = Timer(const Duration(milliseconds: 350), () {
+          _repeatTimers[k.id] =
+              Timer.periodic(const Duration(milliseconds: 80), (_) {
+            _sender.scroll(wheelDir);
+          });
+        });
         break;
-      case JkTrigger.toggle:
-        if (_held.containsKey(k.id)) {
-          _release(k.id);
-        } else {
-          _press(k);
-        }
-        setState(() {});
+      case JkType.mode:
+      case JkType.keyboard:
+        _held[k.id] = () {};
+        break;
+      case JkType.scroll:
+      case JkType.joystick:
         break;
     }
   }
 
-  void _onUp(JkKey k) {
-    if (k.trigger == JkTrigger.hold) _release(k.id);
+  void _onUp(JkKey k, {bool completed = true}) {
+    switch (k.type) {
+      case JkType.key:
+      case JkType.mouse:
+        if (k.trigger == JkTrigger.toggle) {
+          // A cancelled touch also drops a latch so nothing stays down.
+          if (!completed) _release(k.id);
+        } else if (k.trigger == JkTrigger.tap) {
+          _held.remove(k.id);
+        } else {
+          _release(k.id);
+        }
+        break;
+      case JkType.wheel:
+        _release(k.id);
+        break;
+      case JkType.mode:
+        _held.remove(k.id);
+        if (completed) _toggleTouchMode();
+        break;
+      case JkType.keyboard:
+        _held.remove(k.id);
+        if (completed) widget.onSystemKeyboard?.call();
+        break;
+      case JkType.scroll:
+      case JkType.joystick:
+        break;
+    }
   }
+
+  void _toggleTouchMode() {
+    widget.ffi.ffiModel.toggleTouchMode();
+    bind.mainSetLocalOption(
+        key: kOptionTouchMode, value: widget.ffi.ffiModel.touchMode ? 'Y' : 'N');
+    showToast(widget.ffi.ffiModel.touchMode ? '已切换为触屏模式' : '已切换为触控板模式');
+  }
+
+  bool _latched(JkKey k) =>
+      k.trigger == JkTrigger.toggle &&
+      (k.type == JkType.key || k.type == JkType.mouse) &&
+      _held.containsKey(k.id);
 
   void _press(JkKey k) {
     _release(k.id);
@@ -618,6 +1061,158 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     if (r != null) r();
   }
 
+  // Slide button -------------------------------------------------------------
+
+  void _slideStart(JkKey k, Offset local, Duration t) {
+    _repeatTimers.remove('${k.id}-fling')?.cancel();
+    _slideLast[k.id] = k.horizontalSlide ? local.dx : local.dy;
+    _slideTime[k.id] = t.inMilliseconds;
+    _slideVel[k.id] = 0;
+    _slideLines[k.id] = 0;
+    _slideTicks[k.id] = 0;
+  }
+
+  void _slideMove(JkKey k, Offset local, Duration t) {
+    final pos = k.horizontalSlide ? local.dx : local.dy;
+    final last = _slideLast[k.id] ?? pos;
+    final delta = pos - last;
+    final ms = t.inMilliseconds;
+    final dt = math.max(1, ms - (_slideTime[k.id] ?? ms));
+    _slideLast[k.id] = pos;
+    _slideTime[k.id] = ms;
+    if (delta == 0) return;
+    final v = (_slideVel[k.id] ?? 0) * 0.5 + (delta / dt) * 0.5;
+    _slideVel[k.id] = v;
+    _slidePhase[k.id] = (_slidePhase[k.id] ?? 0) + delta;
+    _emitSlide(k, delta, v.abs());
+  }
+
+  void _slideEnd(JkKey k, Duration t, {bool completed = true}) {
+    final v = _slideVel[k.id] ?? 0;
+    final recent = t.inMilliseconds - (_slideTime[k.id] ?? 0) < 80;
+    final wheel = k.slide <= 1;
+    if (completed && wheel && recent && v.abs() > 0.3) {
+      // A quick flick keeps scrolling and slows down, like a trackpad.
+      var vel = v.clamp(-4.0, 4.0);
+      var last = DateTime.now().millisecondsSinceEpoch;
+      _repeatTimers['${k.id}-fling'] =
+          Timer.periodic(const Duration(milliseconds: 16), (timer) {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final dt = (now - last).clamp(1, 48);
+        last = now;
+        vel *= math.exp(-dt / 260.0);
+        if (vel.abs() < 0.06 || !mounted) {
+          timer.cancel();
+          _repeatTimers.remove('${k.id}-fling');
+          return;
+        }
+        final d = vel * dt;
+        _slidePhase[k.id] = (_slidePhase[k.id] ?? 0) + d;
+        _emitSlide(k, d, vel.abs());
+        setState(() {});
+      });
+    } else {
+      _slideVel[k.id] = 0;
+    }
+  }
+
+  /// Finger (or fling) travel becomes smooth wheel lines with a speed boost,
+  /// or discrete arrow/page/zoom steps.
+  void _emitSlide(JkKey k, double deltaPx, double speed) {
+    var acc = _slideLines[k.id] ?? 0;
+    if (k.slide <= 1) {
+      final boost = 1 + 2.5 * ((speed - 0.35) / 1.5).clamp(0.0, 1.0);
+      acc += deltaPx * boost / 10;
+      final n = acc.truncate();
+      _slideLines[k.id] = acc - n;
+      if (n == 0) return;
+      if (k.slide == 0) {
+        _sender.scroll(n);
+      } else {
+        _sender.hscroll(n);
+      }
+      final ticks = (_slideTicks[k.id] ?? 0) + n.abs();
+      if (ticks >= 6) {
+        HapticFeedback.selectionClick();
+        _slideTicks[k.id] = 0;
+      } else {
+        _slideTicks[k.id] = ticks;
+      }
+      return;
+    }
+    final step = k.slide == 5 ? 14.0 : 26.0;
+    acc += deltaPx / step;
+    final n = acc.truncate();
+    _slideLines[k.id] = acc - n;
+    if (n == 0) return;
+    final dir = n > 0 ? 1 : -1;
+    for (var i = 0; i < n.abs(); i++) {
+      switch (k.slide) {
+        case 2:
+          _sender.keyTap(JkKey(id: '', key: dir > 0 ? 'VK_DOWN' : 'VK_UP'));
+          break;
+        case 3:
+          _sender.keyTap(JkKey(id: '', key: dir > 0 ? 'VK_RIGHT' : 'VK_LEFT'));
+          break;
+        case 4:
+          _sender.keyTap(JkKey(id: '', key: dir > 0 ? 'VK_NEXT' : 'VK_PRIOR'));
+          break;
+        case 5:
+          _sender.zoom(dir > 0 ? 1 / 1.06 : 1.06,
+              Offset(_size.width / 2, _size.height / 2));
+          break;
+      }
+    }
+    HapticFeedback.selectionClick();
+  }
+
+  // Joystick -----------------------------------------------------------------
+
+  void _stick(JkKey k, Offset local, Size box) {
+    final cx = box.width / 2, cy = box.height / 2;
+    final r = math.min(box.width, box.height) / 2;
+    var dx = local.dx - cx, dy = local.dy - cy;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    final limit = r * 0.6;
+    if (dist > limit) {
+      dx = dx / dist * limit;
+      dy = dy / dist * limit;
+    }
+    _knob[k.id] = Offset(dx, dy);
+    final nx = dx / limit, ny = dy / limit;
+    final live = dist > r * 0.22;
+    // 8-way: an axis engages past ~22° from the other axis.
+    final next = [
+      live && ny < -.38,
+      live && nx < -.38,
+      live && ny > .38,
+      live && nx > .38
+    ];
+    final codes = k.stick == 1
+        ? const ['VK_W', 'VK_A', 'VK_S', 'VK_D']
+        : const ['VK_UP', 'VK_LEFT', 'VK_DOWN', 'VK_RIGHT'];
+    final down =
+        _stickDown.putIfAbsent(k.id, () => [false, false, false, false]);
+    for (var i = 0; i < 4; i++) {
+      if (next[i] == down[i]) continue;
+      down[i] = next[i];
+      final id = '${k.id}-s$i';
+      if (next[i]) {
+        _press(JkKey(id: id, key: codes[i], trigger: JkTrigger.hold));
+      } else {
+        _release(id);
+      }
+    }
+  }
+
+  void _stickEnd(JkKey k) {
+    for (var i = 0; i < 4; i++) {
+      _release('${k.id}-s$i');
+    }
+    _stickDown.remove(k.id);
+    _knob.remove(k.id);
+  }
+
   // ---------------------------------------------------------------- build
 
   @override
@@ -633,7 +1228,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
         children.add(Positioned.fill(
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () {},
+            onTap: () => setState(() => _selected = null),
             child: Container(color: Colors.black.withOpacity(0.35)),
           ),
         ));
@@ -650,205 +1245,563 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       if (jkPanelOpen.value && !_editing && !_textOpen) {
         children.add(_buildPanel(size));
       }
-      if (_editing) children.add(_buildToolbar());
+      if (_editing) {
+        children.add(_buildToolbar());
+        final insp = _buildInspector(size);
+        if (insp != null) children.add(insp);
+      }
       children.add(_buildSwitch(size));
       return Stack(clipBehavior: Clip.none, children: children);
     });
   }
 
   Rect _rectOf(JkKey k, Size size) {
-    final w = k.w.clamp(24.0, math.max(24.0, size.width));
-    final h = k.h.clamp(24.0, math.max(24.0, size.height));
+    final w = math.min(k.w, size.width);
+    final h = math.min(k.h, size.height);
     final left = (k.x * size.width).clamp(0.0, math.max(0.0, size.width - w));
     final top = (k.y * size.height).clamp(0.0, math.max(0.0, size.height - h));
-    return Rect.fromLTWH(
-        left.toDouble(), top.toDouble(), w.toDouble(), h.toDouble());
+    return Rect.fromLTWH(left.toDouble(), top.toDouble(), w, h);
   }
 
-  Widget _face(JkKey k, {required bool active}) {
-    final opacity = _editing ? math.max(k.opacity, 0.5) : k.opacity;
-    final bg = active
-        ? const Color(0xFF2196F3)
-        : const Color(0xFF1E1E1E);
-    Widget label = Text(
-      k.label.isEmpty ? '·' : k.label,
-      maxLines: 1,
-      style: const TextStyle(
-          color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-    );
-    if (k.type == JkType.scroll) {
-      label = Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Icon(Icons.keyboard_arrow_up, color: Colors.white70, size: 18),
-          label,
-          const Icon(Icons.keyboard_arrow_down,
-              color: Colors.white70, size: 18),
-        ],
-      );
+  /// Name shown on the key.
+  String _title(JkKey k) {
+    if (k.type == JkType.mode &&
+        (k.label.isEmpty || k.label == '触控板' || k.label == '触屏')) {
+      return _touchMode ? '触屏' : '触控板';
     }
-    return Opacity(
-      opacity: opacity.clamp(0.15, 1.0),
-      child: Container(
-        decoration: BoxDecoration(
-          color: bg.withOpacity(0.85),
-          borderRadius:
-              BorderRadius.circular(k.type == JkType.scroll ? 23 : 10),
-          border: Border.all(color: Colors.white.withOpacity(0.55), width: 1),
+    if ((k.type == JkType.joystick || k.type == JkType.scroll) &&
+        k.label.isEmpty) {
+      return '';
+    }
+    return k.label.isEmpty ? k.describe(_isMac) : k.label;
+  }
+
+  /// Icon id for the key, or null to show text only.
+  String? _iconOf(JkKey k) {
+    if (k.type == JkType.scroll || k.type == JkType.joystick) return null;
+    if (k.icon == 'none' || k.iconMode == kJkTextOnly) return null;
+    if (k.icon.isEmpty) {
+      return jkAutoIcon(k, mac: _isMac, touchMode: _touchMode);
+    }
+    return k.icon;
+  }
+
+  /// Keys drawn on a plate; everything else is the bare icon with a halo.
+  bool _plated(JkKey k, String? icon) =>
+      k.type == JkType.wheel ||
+      k.type == JkType.scroll ||
+      k.type == JkType.joystick ||
+      icon == null ||
+      k.isArrow;
+
+  /// The look of a key. [lit] = pressed or latched.
+  Widget _face(JkKey k, {required bool lit, double? opacity}) {
+    final icon = _iconOf(k);
+    final plated = _plated(k, icon);
+    final title = _title(k);
+    final w = k.w, h = k.h;
+    final side = math.min(w, h);
+    final redundant = title.runes.length <= 1 ||
+        (k.type == JkType.wheel && k.label.isEmpty && k.wheel == 0);
+    final iconText =
+        icon != null && k.iconMode == kJkIconWithText && !redundant && h >= 40;
+    final base = kJkColors[k.color.clamp(0, kJkColors.length - 1)];
+    final fg =
+        (k.color == 7 && plated && !lit) ? const Color(0xFF2B3036) : Colors.white;
+    final layers = <Widget>[];
+
+    if (plated) {
+      final inset = k.type == JkType.scroll ? 10.0 : 1.0;
+      double radius;
+      if (k.type == JkType.joystick ||
+          k.type == JkType.scroll ||
+          k.type == JkType.wheel) {
+        radius = side;
+      } else {
+        switch (k.shape) {
+          case 1:
+          case 2:
+            radius = side;
+            break;
+          case 3:
+            radius = 4;
+            break;
+          default:
+            radius = side * 0.24;
+        }
+      }
+      final circle = k.type == JkType.joystick;
+      layers.add(Positioned.fill(
+        child: Padding(
+          padding: EdgeInsets.all(inset),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: lit && k.type != JkType.joystick ? _kJkLit : base,
+              shape: circle ? BoxShape.circle : BoxShape.rectangle,
+              borderRadius: circle ? null : BorderRadius.circular(radius),
+              border: Border.all(
+                  color: _editing
+                      ? const Color(0xCCFFC56D)
+                      : Colors.white.withOpacity(0.35),
+                  width: 1),
+            ),
+          ),
         ),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: FittedBox(fit: BoxFit.scaleDown, child: label),
-      ),
+      ));
+    } else if (lit) {
+      layers.add(Positioned.fill(
+          child: DecoratedBox(
+              decoration: BoxDecoration(
+                  shape: BoxShape.circle, color: _kJkLit.withOpacity(0.7)))));
+    } else if (_editing) {
+      layers.add(Positioned.fill(
+          child: DecoratedBox(
+              decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border:
+                      Border.all(color: const Color(0x99FFC56D), width: 1)))));
+    }
+
+    if (k.type == JkType.scroll) {
+      layers.add(Positioned.fill(
+          child: CustomPaint(
+              painter: _JkSliderPainter(
+                  k.horizontalSlide, _slidePhase[k.id] ?? 0, fg))));
+      if (title.isNotEmpty) {
+        layers.add(Center(
+            child: Text(title,
+                style: TextStyle(
+                    color: fg, fontSize: 10, fontWeight: FontWeight.w600))));
+      }
+    } else if (k.type == JkType.joystick) {
+      layers.add(Positioned.fill(
+          child: CustomPaint(
+              painter: _JkStickPainter(
+                  _knob[k.id] ?? Offset.zero,
+                  _stickDown[k.id] ?? const [false, false, false, false],
+                  _knob.containsKey(k.id)))));
+    } else if (icon != null) {
+      final halo = !plated;
+      if (iconText) {
+        final fs = (h / 4.6).clamp(9.0, 13.0);
+        final iconSize = math.min(side * (plated ? .5 : .56), h - fs - 8);
+        layers.add(Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            jkIcon(icon, k, iconSize, fg, halo: halo),
+            const SizedBox(height: 1),
+            SizedBox(
+              width: w - 4,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(title,
+                    maxLines: 1,
+                    style: TextStyle(
+                        color: fg,
+                        fontSize: fs,
+                        fontWeight: FontWeight.w700,
+                        shadows: halo
+                            ? const [
+                                Shadow(color: Color(0xF0000000), blurRadius: 3)
+                              ]
+                            : null)),
+              ),
+            ),
+          ]),
+        ));
+      } else {
+        final s =
+            k.type == JkType.wheel ? side * .78 : side * (plated ? .56 : .72);
+        layers.add(Center(child: jkIcon(icon, k, s, fg, halo: halo)));
+        if (k.type == JkType.wheel &&
+            k.wheel == 0 &&
+            _wheelHalf[k.id] != null) {
+          // Mark the half being pressed on a two-way wheel.
+          final top = _wheelHalf[k.id] == 0;
+          layers.add(Positioned(
+              left: 2,
+              right: 2,
+              top: top ? 2 : h / 2,
+              height: h / 2 - 2,
+              child: IgnorePointer(
+                  child: DecoratedBox(
+                      decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.22),
+                          borderRadius: BorderRadius.circular(side / 2))))));
+        }
+      }
+    } else {
+      layers.add(Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(title.isEmpty ? '·' : title,
+                maxLines: 1,
+                style: TextStyle(
+                    color: fg, fontSize: 15, fontWeight: FontWeight.w700)),
+          ),
+        ),
+      ));
+    }
+    if (_latched(k)) {
+      layers.add(const Positioned(
+          right: 3,
+          top: 3,
+          width: 6,
+          height: 6,
+          child: DecoratedBox(
+              decoration: BoxDecoration(
+                  color: Color(0xFFFFC56D), shape: BoxShape.circle))));
+    }
+    final a = opacity ??
+        (_editing
+            ? math.max(0.2, k.opacity)
+            : (lit ? math.max(0.85, k.opacity) : k.opacity));
+    return Opacity(
+      opacity: a.clamp(0.05, 1.0),
+      child: SizedBox(
+          width: w,
+          height: h,
+          child: Stack(clipBehavior: Clip.none, children: layers)),
     );
   }
 
   Widget _buildKey(JkKey k, Size size) {
     final r = _rectOf(k, size);
-    final active = _held.containsKey(k.id);
     if (_editing) {
+      final sel = _selected == k.id;
       return Positioned(
         left: r.left,
         top: r.top,
         width: r.width,
         height: r.height,
-        child: Stack(clipBehavior: Clip.none, children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => _openEditor(k),
-              // Accumulate from the key's current position, not from `r`:
-              // several pan updates can arrive before the next rebuild.
-              onPanUpdate: (d) => setState(() {
-                final cur = _rectOf(k, size);
-                k.x = ((cur.left + d.delta.dx) / size.width)
-                    .clamp(0.0, 1.0 - cur.width / size.width);
-                k.y = ((cur.top + d.delta.dy) / size.height)
-                    .clamp(0.0, 1.0 - cur.height / size.height);
-              }),
-              onPanEnd: (_) => _save(),
-              child: DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.amber, width: 1.5),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (sel) {
+              _openEditor(k);
+            } else {
+              setState(() => _selected = k.id);
+            }
+          },
+          onPanStart: (d) {
+            _dragStart = d.globalPosition;
+            _dragOrigin = Offset(r.left, r.top);
+            if (!sel) setState(() => _selected = k.id);
+          },
+          onPanUpdate: (d) => setState(() {
+            final o = _dragOrigin ?? Offset(r.left, r.top);
+            final delta = d.globalPosition - (_dragStart ?? d.globalPosition);
+            final cur = _rectOf(k, size);
+            k.x = ((o.dx + delta.dx) / size.width)
+                .clamp(0.0, math.max(0.0, 1.0 - cur.width / size.width));
+            k.y = ((o.dy + delta.dy) / size.height)
+                .clamp(0.0, math.max(0.0, 1.0 - cur.height / size.height));
+          }),
+          onPanEnd: (_) => _save(),
+          child: Stack(clipBehavior: Clip.none, children: [
+            _face(k, lit: false),
+            if (sel)
+              Positioned(
+                left: -5,
+                top: -5,
+                right: -5,
+                bottom: -5,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border:
+                          Border.all(color: const Color(0xFFFFC56D), width: 2),
+                    ),
+                  ),
                 ),
-                child: _face(k, active: false),
               ),
-            ),
-          ),
-          // Resize handle. Kept inside the key's bounds: Flutter does not
-          // deliver touches to the part of a child outside its parent.
-          Positioned(
-            right: 0,
-            bottom: 0,
-            width: 26,
-            height: 26,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanUpdate: (d) => setState(() {
-                k.w = (k.w + d.delta.dx).clamp(28.0, 260.0);
-                k.h = (k.h + d.delta.dy).clamp(28.0, 260.0);
-              }),
-              onPanEnd: (_) => _save(),
-              child: Container(
-                decoration: const BoxDecoration(
-                    color: Colors.amber, shape: BoxShape.circle),
-                child: const Icon(Icons.open_in_full,
-                    size: 14, color: Colors.black),
-              ),
-            ),
-          ),
-        ]),
+          ]),
+        ),
       );
     }
 
     Widget child;
-    if (k.type == JkType.scroll) {
-      child = Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) => _scrollAccum[k.id] = 0,
-        onPointerMove: (e) {
-          var acc = (_scrollAccum[k.id] ?? 0) + e.delta.dy;
-          const step = 18.0;
-          var steps = 0;
-          while (acc >= step) {
-            acc -= step;
-            steps += 1;
-          }
-          while (acc <= -step) {
-            acc += step;
-            steps -= 1;
-          }
-          _scrollAccum[k.id] = acc;
-          if (steps != 0) {
-            HapticFeedback.selectionClick();
+    switch (k.type) {
+      case JkType.scroll:
+        child = Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) => _slideStart(k, e.localPosition, e.timeStamp),
+          onPointerMove: (e) =>
+              setState(() => _slideMove(k, e.localPosition, e.timeStamp)),
+          onPointerUp: (e) => setState(() => _slideEnd(k, e.timeStamp)),
+          onPointerCancel: (e) =>
+              setState(() => _slideEnd(k, e.timeStamp, completed: false)),
+          child: _face(k, lit: false),
+        );
+        break;
+      case JkType.joystick:
+        child = Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            HapticFeedback.lightImpact();
+            setState(() => _stick(k, e.localPosition, r.size));
+          },
+          onPointerMove: (e) =>
+              setState(() => _stick(k, e.localPosition, r.size)),
+          onPointerUp: (_) => setState(() => _stickEnd(k)),
+          onPointerCancel: (_) => setState(() => _stickEnd(k)),
+          child: _face(k, lit: false),
+        );
+        break;
+      case JkType.wheel:
+        child = Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) {
+            final dir = k.wheel != 0
+                ? k.wheel
+                : (e.localPosition.dy < r.height / 2 ? 1 : -1);
+            if (k.wheel == 0) _wheelHalf[k.id] = dir > 0 ? 0 : 1;
+            _wheelStart[k.id] = e.localPosition.dy;
+            _wheelSent[k.id] = 0;
+            _wheelDragging.remove(k.id);
+            setState(() => _onDown(k, wheelDir: dir));
+          },
+          onPointerMove: (e) {
+            if (k.wheel != 0) return;
+            // Dragging on a two-way wheel scrolls toward where the finger
+            // moves, one line per 16 px.
+            final start = _wheelStart[k.id] ?? e.localPosition.dy;
+            final dy = e.localPosition.dy - start;
+            if (!_wheelDragging.contains(k.id)) {
+              if (dy.abs() < 14) return;
+              _wheelDragging.add(k.id);
+              _repeatTimers.remove(k.id)?.cancel();
+              _wheelStart[k.id] = e.localPosition.dy;
+              _wheelSent[k.id] = 0;
+              return;
+            }
+            final steps = (-dy / 16).truncate() - (_wheelSent[k.id] ?? 0);
+            if (steps == 0) return;
+            _wheelSent[k.id] = (_wheelSent[k.id] ?? 0) + steps;
             _sender.scroll(steps);
-          }
-        },
-        onPointerUp: (_) => _scrollAccum.remove(k.id),
-        onPointerCancel: (_) => _scrollAccum.remove(k.id),
-        child: _face(k, active: false),
-      );
-    } else {
-      child = Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) {
-          _onDown(k);
-          if (k.trigger == JkTrigger.hold) setState(() {});
-        },
-        onPointerUp: (_) {
-          _onUp(k);
-          if (k.trigger == JkTrigger.hold) setState(() {});
-        },
-        onPointerCancel: (_) {
-          // A cancelled touch must never leave a key stuck down.
-          _release(k.id);
-          setState(() {});
-        },
-        child: _face(k, active: active),
-      );
+            HapticFeedback.selectionClick();
+            setState(() => _wheelHalf[k.id] = steps > 0 ? 0 : 1);
+          },
+          onPointerUp: (_) => setState(() {
+            _wheelHalf.remove(k.id);
+            _onUp(k);
+          }),
+          onPointerCancel: (_) => setState(() {
+            _wheelHalf.remove(k.id);
+            _onUp(k, completed: false);
+          }),
+          child: _face(k, lit: _held.containsKey(k.id)),
+        );
+        break;
+      default:
+        child = Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => setState(() => _onDown(k)),
+          onPointerUp: (_) => setState(() => _onUp(k)),
+          onPointerCancel: (_) => setState(() => _onUp(k, completed: false)),
+          child: _face(k, lit: _held.containsKey(k.id)),
+        );
     }
     return Positioned(
-        left: r.left, top: r.top, width: r.width, height: r.height,
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
         child: child);
   }
 
+  // ---------------------------------------------------------------- edit UI
+
+  Widget _toolBtn(IconData icon, String text, VoidCallback onTap,
+      {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 3),
+      child: TextButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 18, color: color ?? Colors.white),
+        label: Text(text,
+            style: TextStyle(color: color ?? Colors.white, fontSize: 13)),
+        style: TextButton.styleFrom(
+          backgroundColor: Colors.white.withOpacity(0.10),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(0, 34),
+          visualDensity: VisualDensity.compact,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+      ),
+    );
+  }
+
   Widget _buildToolbar() {
-    Widget btn(IconData icon, String text, VoidCallback onTap) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: ElevatedButton.icon(
-            onPressed: onTap,
-            icon: Icon(icon, size: 18),
-            label: Text(text),
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              visualDensity: VisualDensity.compact,
-            ),
-          ),
-        );
     return Positioned(
       top: 8,
-      left: 0,
-      right: 0,
+      left: 8,
+      right: 8,
       child: Center(
         child: Material(
-          color: Colors.black.withOpacity(0.6),
+          color: const Color(0xF0202428),
           borderRadius: BorderRadius.circular(12),
           child: Padding(
-            padding: const EdgeInsets.all(6),
+            padding: const EdgeInsets.all(5),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                btn(Icons.add, '添加', () => _addKey()),
-                btn(Icons.restart_alt, '恢复默认', _resetDefaults),
-                btn(Icons.check, '完成', _finishEditing),
+                _toolBtn(Icons.add, '添加', () => _addKey()),
+                _toolBtn(Icons.dashboard_customize_outlined, '方案', _schemes),
+                _toolBtn(Icons.photo_size_select_large, '整体大小', _bulkStyle),
+                _toolBtn(Icons.restart_alt, '恢复默认', _resetDefaults),
+                _toolBtn(Icons.visibility_off_outlined, '隐藏按键', () {
+                  _save();
+                  setState(() {
+                    _editing = false;
+                    _selected = null;
+                    _visible = false;
+                  });
+                  bind.mainSetLocalOption(key: _visibleKey, value: 'N');
+                  showToast('按键已隐藏，轻点边上的开关可再显示');
+                }),
+                _toolBtn(Icons.check, '完成', _finishEditing,
+                    color: const Color(0xFFFFC56D)),
               ]),
             ),
           ),
         ),
       ),
     );
+  }
+
+  Widget _levelRow(int count, int selected, String Function(int) name,
+      void Function(int) onTap,
+      {bool dark = true}) {
+    final fg = dark ? Colors.white : const Color(0xFF2B3036);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(children: [
+        for (var i = 0; i < count; i++)
+          Padding(
+            padding: const EdgeInsets.only(right: 5),
+            child: GestureDetector(
+              onTap: () => onTap(i),
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 34),
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: i == selected ? const Color(0xFF2E6FD0) : null,
+                  borderRadius: BorderRadius.circular(8),
+                  border: i == selected
+                      ? null
+                      : Border.all(
+                          color: dark ? Colors.white38 : Colors.black26,
+                          width: 1),
+                ),
+                child: Text(name(i),
+                    style: TextStyle(
+                        color: i == selected ? Colors.white : fg,
+                        fontSize: 13,
+                        fontWeight: i == selected
+                            ? FontWeight.bold
+                            : FontWeight.normal)),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  /// Changes [k]'s size and keeps its centre in place.
+  void _resizeKeep(JkKey k, void Function() change) {
+    final old = _rectOf(k, _size);
+    change();
+    k.normalize();
+    _at(k, old.center.dx / math.max(1, _size.width),
+        old.center.dy / math.max(1, _size.height), _size);
+  }
+
+  /// Quick panel for the selected key: size, opacity, more, copy, delete.
+  Widget? _buildInspector(Size size) {
+    final k = _keys.where((e) => e.id == _selected).firstOrNull;
+    if (k == null) return null;
+    final r = _rectOf(k, size);
+    final onTop = r.center.dy > size.height / 2;
+    final w = math.min(size.width - 16, 380.0);
+    Widget label(String t) => Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 3),
+        child: Text(t,
+            style: const TextStyle(color: Colors.white70, fontSize: 12)));
+    return Positioned(
+      left: (size.width - w) / 2,
+      width: w,
+      top: onTop ? 58 : null,
+      bottom: onTop ? null : 8,
+      child: Material(
+        color: const Color(0xF0202428),
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_title(k).isEmpty ? k.describe(_isMac) : _title(k),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold)),
+              label('大小'),
+              _levelRow(10, k.size - 1, (i) => '${i + 1}', (i) {
+                setState(() => _resizeKeep(k, () => k.size = i + 1));
+                _save();
+              }),
+              label('不透明度 %'),
+              _levelRow(10, (k.opacity * 10).round() - 1,
+                  (i) => '${(i + 1) * 10}', (i) {
+                setState(() => k.opacity = (i + 1) / 10);
+                _save();
+              }),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: [
+                  _toolBtn(Icons.tune, '更多设置', () => _openEditor(k)),
+                  _toolBtn(Icons.content_copy, '复制', () => _duplicate(k)),
+                  _toolBtn(Icons.delete_outline, '删除', () {
+                    _release(k.id);
+                    setState(() {
+                      _keys.removeWhere((e) => e.id == k.id);
+                      _selected = null;
+                    });
+                    _save();
+                  }, color: const Color(0xFFFF8A80)),
+                  _toolBtn(
+                      Icons.check, '完成', () => setState(() => _selected = null)),
+                ]),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _duplicate(JkKey k) {
+    if (_keys.length >= kJkMaxKeys) {
+      showToast('最多 $kJkMaxKeys 个按键');
+      return;
+    }
+    final c = k.copy()
+      ..id = _newId()
+      ..x = math.min(0.95, k.x + 0.05)
+      ..y = math.min(0.95, k.y + 0.05);
+    setState(() {
+      _keys.add(c);
+      _selected = c.id;
+    });
+    _save();
   }
 
   Widget _buildSwitch(Size size) {
@@ -876,7 +1829,8 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
           }
           _releaseAll();
           setState(() => _visible = !_visible);
-          bind.mainSetLocalOption(key: _visibleKey, value: _visible ? 'Y' : 'N');
+          bind.mainSetLocalOption(
+              key: _visibleKey, value: _visible ? 'Y' : 'N');
         },
         onLongPress: () {
           HapticFeedback.mediumImpact();
@@ -884,52 +1838,58 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             _finishEditing();
           } else {
             _releaseAll();
-            setState(() => _editing = true);
+            setState(() {
+              _editing = true;
+              _selected = null;
+            });
           }
         },
         // Dragging only in edit mode, so a slightly moving finger can't turn
         // the long press into a drag.
-        onPanUpdate: !_editing ? null : (d) => setState(() {
-          _switchPos = Offset(
-            (_switchPos.dx + d.delta.dx / size.width).clamp(0.0, 1.0),
-            (_switchPos.dy + d.delta.dy / size.height).clamp(0.0, 1.0),
-          );
-        }),
-        onPanEnd: !_editing ? null : (_) {
-          // Snap to the nearest edge.
-          final p = _switchPos;
-          final dl = p.dx * size.width;
-          final dr = (1 - p.dx) * size.width;
-          final dt = p.dy * size.height;
-          final db = (1 - p.dy) * size.height;
-          final m = [dl, dr, dt, db].reduce(math.min);
-          setState(() {
-            if (m == dl) {
-              _switchPos = Offset(0, p.dy);
-            } else if (m == dr) {
-              _switchPos = Offset(1, p.dy);
-            } else if (m == dt) {
-              _switchPos = Offset(p.dx, 0);
-            } else {
-              _switchPos = Offset(p.dx, 1);
-            }
-          });
-          _saveSwitch();
-        },
+        onPanUpdate: !_editing
+            ? null
+            : (d) => setState(() {
+                  _switchPos = Offset(
+                    (_switchPos.dx + d.delta.dx / size.width).clamp(0.0, 1.0),
+                    (_switchPos.dy + d.delta.dy / size.height)
+                        .clamp(0.0, 1.0),
+                  );
+                }),
+        onPanEnd: !_editing
+            ? null
+            : (_) {
+                // Snap to the nearest edge.
+                final p = _switchPos;
+                final dl = p.dx * size.width;
+                final dr = (1 - p.dx) * size.width;
+                final dt = p.dy * size.height;
+                final db = (1 - p.dy) * size.height;
+                final m = [dl, dr, dt, db].reduce(math.min);
+                setState(() {
+                  if (m == dl) {
+                    _switchPos = Offset(0, p.dy);
+                  } else if (m == dr) {
+                    _switchPos = Offset(1, p.dy);
+                  } else if (m == dt) {
+                    _switchPos = Offset(p.dx, 0);
+                  } else {
+                    _switchPos = Offset(p.dx, 1);
+                  }
+                });
+                _saveSwitch();
+              },
         child: Container(
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             color: _editing
                 ? Colors.amber
-                : (on ? const Color(0xFF2196F3) : Colors.grey.shade600)
+                : (on ? const Color(0xFF2E6FD0) : Colors.grey.shade700)
                     .withOpacity(0.85),
-            border: Border.all(color: Colors.white, width: 1.5),
+            border: Border.all(color: Colors.white70, width: 1.2),
           ),
           child: Icon(
-            _editing
-                ? Icons.check
-                : (on ? Icons.keyboard : Icons.keyboard_hide),
-            size: 24,
+            _editing ? Icons.check : (on ? Icons.apps : Icons.apps_outage),
+            size: 22,
             color: _editing ? Colors.black : Colors.white,
           ),
         ),
@@ -943,321 +1903,114 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     _save();
     setState(() {
       _editing = false;
+      _selected = null;
       _visible = true;
     });
     bind.mainSetLocalOption(key: _visibleKey, value: 'Y');
   }
 
   void _addKey({bool float = true}) {
-    final k = JkKey(
-        id: _newId(),
-        label: '新按键',
-        key: 'VK_ESCAPE',
-        x: 0.4,
-        y: 0.35,
-        float: float);
-    setState(() => _keys.add(k));
-    _save();
-    _openEditor(k);
+    if (_keys.length >= kJkMaxKeys) {
+      showToast('最多 $kJkMaxKeys 个按键');
+      return;
+    }
+    final k = _at(JkKey(id: _newId(), key: 'VK_ESCAPE', float: float, size: 5),
+        0.5, 0.4, _size);
+    _openEditor(k, isNew: true);
   }
+}
 
-  Future<void> _resetDefaults() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        content: const Text('恢复这台电脑当前方向的默认按键布局？'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('恢复')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    setState(() => _keys = _defaults(_size));
-    _save();
-  }
+/// Grip lines that travel with the finger, plus arrow heads at both ends.
+class _JkSliderPainter extends CustomPainter {
+  final bool horizontal;
+  final double phase;
+  final Color color;
+  _JkSliderPainter(this.horizontal, this.phase, this.color);
 
-  String _autoLabel(JkKey k) {
-    if (k.type == JkType.scroll) return '滚动';
-    if (k.type == JkType.mouse) {
-      switch (k.mouse) {
-        case MouseButtons.right:
-          return '右键';
-        case MouseButtons.wheel:
-          return '中键';
-        default:
-          return '左键';
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Rect.fromLTWH(10, 10, size.width - 20, size.height - 20);
+    if (box.width <= 0 || box.height <= 0) return;
+    final p = Paint()
+      ..color = color.withOpacity(0.7)
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    const spacing = 8.0;
+    final ph = (phase % spacing + spacing) % spacing;
+    final cx = box.center.dx, cy = box.center.dy;
+    final half = math.min(box.width, box.height) * .22;
+    final length = (horizontal ? box.width : box.height) * .5 - 14;
+    if (length > 0) {
+      canvas.save();
+      canvas.clipRect(horizontal
+          ? Rect.fromLTRB(cx - length, box.top, cx + length, box.bottom)
+          : Rect.fromLTRB(box.left, cy - length, box.right, cy + length));
+      for (var t = -length - spacing + ph;
+          t <= length + spacing;
+          t += spacing) {
+        if (horizontal) {
+          canvas.drawLine(
+              Offset(cx + t, cy - half), Offset(cx + t, cy + half), p);
+        } else {
+          canvas.drawLine(
+              Offset(cx - half, cy + t), Offset(cx + half, cy + t), p);
+        }
       }
+      canvas.restore();
     }
-    final mac = _isMac;
-    final parts = <String>[
-      if (k.ctrl) mac ? '⌃' : 'Ctrl',
-      if (k.alt) mac ? '⌥' : 'Alt',
-      if (k.shift) mac ? '⇧' : 'Shift',
-      if (k.meta) mac ? '⌘' : 'Win',
-    ];
-    final main = kJkMainKeys
-        .firstWhere((e) => e.key == k.key,
-            orElse: () => const MapEntry('', ''))
-        .value;
-    if (k.key.isNotEmpty) parts.add(main);
-    return mac ? parts.join() : parts.join('+');
+    final f = Paint()..color = color.withOpacity(0.8);
+    const a = 4.0, m = 6.0;
+    final path = Path();
+    if (horizontal) {
+      path
+        ..moveTo(box.left + m, cy)
+        ..lineTo(box.left + m + a, cy - a)
+        ..lineTo(box.left + m + a, cy + a)
+        ..close()
+        ..moveTo(box.right - m, cy)
+        ..lineTo(box.right - m - a, cy - a)
+        ..lineTo(box.right - m - a, cy + a)
+        ..close();
+    } else {
+      path
+        ..moveTo(cx, box.top + m)
+        ..lineTo(cx - a, box.top + m + a)
+        ..lineTo(cx + a, box.top + m + a)
+        ..close()
+        ..moveTo(cx, box.bottom - m)
+        ..lineTo(cx - a, box.bottom - m - a)
+        ..lineTo(cx + a, box.bottom - m - a)
+        ..close();
+    }
+    canvas.drawPath(path, f);
   }
 
-  Future<void> _openEditor(JkKey k) async {
-    final mac = _isMac;
-    final labelCtl = TextEditingController(text: k.label);
-    var autoLabel = k.label == _autoLabel(k);
+  @override
+  bool shouldRepaint(covariant _JkSliderPainter old) =>
+      old.phase != phase || old.horizontal != horizontal || old.color != color;
+}
 
-    void changed(StateSetter setSheet) {
-      if (autoLabel) {
-        k.label = _autoLabel(k);
-        labelCtl.text = k.label;
-      }
-      setSheet(() {});
-      setState(() {});
+class _JkStickPainter extends CustomPainter {
+  final Offset knob;
+  final List<bool> down;
+  final bool active;
+  _JkStickPainter(this.knob, this.down, this.active);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2, cy = size.height / 2;
+    final r = math.min(size.width, size.height) / 2;
+    final a = r * .14;
+    for (var i = 0; i < 4; i++) {
+      final dx = i == 1 ? -1.0 : (i == 3 ? 1.0 : 0.0);
+      final dy = i == 0 ? -1.0 : (i == 2 ? 1.0 : 0.0);
+      canvas.drawCircle(Offset(cx + dx * r * .72, cy + dy * r * .72), a,
+          Paint()..color = down[i] ? _kJkLit : const Color(0x88FFFFFF));
     }
-
-    Widget chips<T>(String title, List<MapEntry<T, String>> items, T value,
-        void Function(T) onSel) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-          SizedBox(width: 64, child: Text(title)),
-          Expanded(
-            child: Wrap(spacing: 6, runSpacing: 4, children: [
-              for (final it in items)
-                ChoiceChip(
-                  label: Text(it.value),
-                  selected: it.key == value,
-                  onSelected: (_) => onSel(it.key),
-                ),
-            ]),
-          ),
-        ]),
-      );
-    }
-
-    Widget slider(String title, double value, double min, double max,
-        void Function(double) onChange, {String Function(double)? fmt}) {
-      return Row(children: [
-        SizedBox(width: 64, child: Text(title)),
-        Expanded(
-          child: Slider(
-              value: value.clamp(min, max), min: min, max: max,
-              onChanged: onChange),
-        ),
-        SizedBox(
-            width: 44,
-            child: Text(fmt != null ? fmt(value) : value.round().toString())),
-      ]);
-    }
-
-    var deleted = false;
-    await showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
-        return Padding(
-          padding: EdgeInsets.only(
-              left: 16,
-              right: 16,
-              top: 12,
-              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16),
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(children: [
-                  const Text('编辑按键',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: () {
-                      deleted = true;
-                      Navigator.pop(ctx);
-                    },
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    label:
-                        const Text('删除', style: TextStyle(color: Colors.red)),
-                  ),
-                ]),
-                TextField(
-                  controller: labelCtl,
-                  decoration: const InputDecoration(labelText: '名称'),
-                  onChanged: (v) {
-                    autoLabel = false;
-                    k.label = v;
-                    setState(() {});
-                  },
-                ),
-                chips<JkType>(
-                    '类型',
-                    const [
-                      MapEntry(JkType.key, '键盘'),
-                      MapEntry(JkType.mouse, '鼠标'),
-                      MapEntry(JkType.scroll, '滚动条'),
-                    ],
-                    k.type, (v) {
-                  k.type = v;
-                  if (v == JkType.scroll) {
-                    k.w = 46;
-                    k.h = 130;
-                  }
-                  changed(setSheet);
-                }),
-                if (k.type == JkType.key) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Row(children: [
-                      const SizedBox(width: 64, child: Text('主键')),
-                      Expanded(
-                        child: DropdownButton<String>(
-                          isExpanded: true,
-                          value: kJkMainKeys.any((e) => e.key == k.key)
-                              ? k.key
-                              : '',
-                          items: [
-                            for (final e in kJkMainKeys)
-                              DropdownMenuItem(
-                                  value: e.key, child: Text(e.value)),
-                          ],
-                          onChanged: (v) {
-                            k.key = v ?? '';
-                            changed(setSheet);
-                          },
-                        ),
-                      ),
-                    ]),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(children: [
-                      const SizedBox(width: 64, child: Text('修饰键')),
-                      Expanded(
-                        child: Wrap(spacing: 6, children: [
-                          FilterChip(
-                              label: Text(mac ? '⌃ Control' : 'Ctrl'),
-                              selected: k.ctrl,
-                              onSelected: (v) {
-                                k.ctrl = v;
-                                changed(setSheet);
-                              }),
-                          FilterChip(
-                              label: Text(mac ? '⌥ Option' : 'Alt'),
-                              selected: k.alt,
-                              onSelected: (v) {
-                                k.alt = v;
-                                changed(setSheet);
-                              }),
-                          FilterChip(
-                              label: Text(mac ? '⇧ Shift' : 'Shift'),
-                              selected: k.shift,
-                              onSelected: (v) {
-                                k.shift = v;
-                                changed(setSheet);
-                              }),
-                          FilterChip(
-                              label: Text(mac ? '⌘ Command' : 'Win'),
-                              selected: k.meta,
-                              onSelected: (v) {
-                                k.meta = v;
-                                changed(setSheet);
-                              }),
-                        ]),
-                      ),
-                    ]),
-                  ),
-                ],
-                if (k.type == JkType.mouse)
-                  chips<MouseButtons>(
-                      '按钮',
-                      const [
-                        MapEntry(MouseButtons.left, '左键'),
-                        MapEntry(MouseButtons.right, '右键'),
-                        MapEntry(MouseButtons.wheel, '中键'),
-                      ],
-                      k.mouse, (v) {
-                    k.mouse = v;
-                    changed(setSheet);
-                  }),
-                if (k.type != JkType.scroll)
-                  chips<JkTrigger>(
-                      '触发',
-                      const [
-                        MapEntry(JkTrigger.tap, '点按'),
-                        MapEntry(JkTrigger.hold, '按住'),
-                        MapEntry(JkTrigger.toggle, '切换'),
-                      ],
-                      k.trigger, (v) {
-                    k.trigger = v;
-                    changed(setSheet);
-                  }),
-                if (k.type == JkType.key && k.trigger == JkTrigger.hold)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('按住连发'),
-                    value: k.repeat,
-                    onChanged: (v) {
-                      k.repeat = v;
-                      changed(setSheet);
-                    },
-                  ),
-                if (k.type == JkType.mouse && k.trigger == JkTrigger.tap)
-                  chips<int>(
-                      '次数',
-                      const [
-                        MapEntry(1, '单击'),
-                        MapEntry(2, '双击'),
-                        MapEntry(3, '三击'),
-                      ],
-                      k.clicks, (v) {
-                    k.clicks = v;
-                    changed(setSheet);
-                  }),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('浮在画面上'),
-                  subtitle: const Text('关闭后只在按键面板「我的」里显示'),
-                  value: k.float,
-                  onChanged: (v) {
-                    k.float = v;
-                    changed(setSheet);
-                  },
-                ),
-                const SizedBox(height: 8),
-                slider('宽度', k.w, 28, 260, (v) {
-                  k.w = v;
-                  changed(setSheet);
-                }),
-                slider('高度', k.h, 28, 260, (v) {
-                  k.h = v;
-                  changed(setSheet);
-                }),
-                slider('不透明度', k.opacity, 0.15, 1.0, (v) {
-                  k.opacity = v;
-                  changed(setSheet);
-                }, fmt: (v) => '${(v * 100).round()}%'),
-                const SizedBox(height: 8),
-                ElevatedButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('完成')),
-              ],
-            ),
-          ),
-        );
-      }),
-    );
-    if (!mounted) return;
-    setState(() {
-      if (deleted) _keys.removeWhere((e) => e.id == k.id);
-    });
-    _save();
+    canvas.drawCircle(Offset(cx + knob.dx, cy + knob.dy), r * .32,
+        Paint()..color = active ? _kJkLit : const Color(0xCCFFFFFF));
   }
+
+  @override
+  bool shouldRepaint(covariant _JkStickPainter old) => true;
 }

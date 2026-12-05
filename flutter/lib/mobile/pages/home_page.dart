@@ -9,6 +9,7 @@ import '../../common/widgets/chat_page.dart';
 import '../../models/platform_model.dart';
 import '../../models/state_model.dart';
 import 'connection_page.dart';
+import 'remote_page.dart' show jkSessionOrientation;
 
 abstract class PageShape extends Widget {
   final String title = "";
@@ -44,6 +45,8 @@ class HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     initPages();
+    // Jakarta: outside a remote session phones stay in portrait.
+    jkSessionOrientation(false);
     // Jakarta: measure the relays early so connecting doesn't wait for it.
     JkRelayManager.instance.probeAll();
   }

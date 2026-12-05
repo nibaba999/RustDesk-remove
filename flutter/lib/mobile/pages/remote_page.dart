@@ -34,10 +34,38 @@ final initText = '1' * 1024;
 // https://github.com/flutter/flutter/issues/159383
 void _disableAndroidSoftKeyboard({bool? isKeyboardVisible}) {
   if (isAndroid) {
-    if (isKeyboardVisible != true) {
+    if (isKeyboardVisible != true && jkLocalTextInput.value == 0) {
       // `enable_soft_keyboard` will be set to `true` when clicking the keyboard icon, in `openKeyboard()`.
       gFFI.invokeMethod("enable_soft_keyboard", false);
     }
+  }
+}
+
+/// Jakarta: phones (not tablets) turn to landscape for a remote session
+/// unless the user switched it off, and go back to portrait afterwards.
+bool jkIsPhone() {
+  final views = WidgetsBinding.instance.platformDispatcher.views;
+  if (views.isEmpty) return true;
+  final v = views.first;
+  return (v.physicalSize / v.devicePixelRatio).shortestSide < 600;
+}
+
+const kJkAutoLandscape = 'jk-auto-landscape';
+
+void jkSessionOrientation(bool inSession) {
+  if (!isAndroid && !isIOS) return;
+  if (!jkIsPhone()) {
+    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
+    return;
+  }
+  if (inSession) {
+    final auto = bind.mainGetLocalOption(key: kJkAutoLandscape) != 'N';
+    SystemChrome.setPreferredOrientations(auto
+        ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+        : DeviceOrientation.values);
+  } else {
+    SystemChrome.setPreferredOrientations(
+        const [DeviceOrientation.portraitUp]);
   }
 }
 
@@ -94,6 +122,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    jkSessionOrientation(true);
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -144,6 +173,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   Future<void> dispose() async {
     WidgetsBinding.instance.removeObserver(this);
+    jkSessionOrientation(false); // Jakarta: back to portrait right away
     jkPanelOpen.value = false; // Jakarta: next session starts with the panel closed
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
@@ -244,8 +274,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
+      // Jakarta: while our own text field (key editor, send text) is open,
+      // the input method belongs to it; jkWithLocalInput restores this.
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
-          gFFI.ffiModel.pi.version.isNotEmpty) {
+          gFFI.ffiModel.pi.version.isNotEmpty &&
+          jkLocalTextInput.value == 0) {
         gFFI.invokeMethod("enable_soft_keyboard", false);
       }
 
@@ -270,6 +303,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _timer = Timer(kMobileDelaySoftKeyboardFocus, () {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
             overlays: SystemUiOverlay.values);
+        // Jakarta: don't steal focus from our own text fields, or typing
+        // there goes to the remote computer and the field can't be edited.
+        if (jkLocalTextInput.value > 0) return;
         _mobileFocusNode.requestFocus();
       });
     }

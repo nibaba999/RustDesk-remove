@@ -21,6 +21,7 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
+import 'remote_page.dart' show kJkAutoLandscape;
 import 'scan_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
@@ -73,6 +74,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   final _hasIgnoreBattery =
       false; //androidVersion >= 26; // remove because not work on every device
   var _ignoreBatteryOpt = false;
+  var _jkAutoLandscape =
+      bind.mainGetLocalOption(key: kJkAutoLandscape) != 'N';
   var _enableStartOnBoot = false;
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
@@ -725,6 +728,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     setState(callback);
                   });
                 }),
+          SettingsTile.switchTile(
+            title: const Text('远程时自动横屏'),
+            description: const Text('手机连上电脑后转为横屏，退出后回到竖屏'),
+            leading: const Icon(Icons.screen_rotation),
+            initialValue: _jkAutoLandscape,
+            onToggle: (v) {
+              bind.mainSetLocalOption(
+                  key: kJkAutoLandscape, value: v ? 'Y' : 'N');
+              setState(() => _jkAutoLandscape = v);
+            },
+          ),
           if (!disabledSettings && !_hideNetwork)
             SettingsTile(
                 title: const Text('中继服务器'),
