@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/jk_relay.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1721,6 +1722,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                   icon: Icons.dns_outlined,
                   title: 'ID/Relay Server',
                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
+                ),
+              if (!hideServer) divider,
+              if (!hideServer)
+                listTile(
+                  icon: Icons.alt_route,
+                  title: '中继服务器（自动 / 手动 / 自己的服务器）',
+                  onTap: () => Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const JkRelayPage())),
                 ),
               if (!hideProxy && !hideServer) divider,
               if (!hideProxy)

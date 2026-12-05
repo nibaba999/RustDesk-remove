@@ -4,7 +4,8 @@ name: Jakarta build
 # and publishes the packages to a pre-release named after the tag.
 #
 # - Push a tag like v1.4.9-j1 to build all three platforms, or a tag
-#   containing "-android" (v1.4.9-j1-android) to build only the APK.
+#   containing "-android" (v1.4.9-j1-android) to build only the APK, or
+#   "-mac" (v1.4.9-j1-mac) to build only the macOS app.
 # - Or run it by hand and choose which platforms to build, e.g. "android"
 #   only while iterating on the mobile UI (macOS runners cost 10x minutes).
 
@@ -38,4 +39,4 @@ jobs:
     with:
       upload-artifact: true
       upload-tag: ${{ inputs.tag || github.ref_name }}
-      platforms: ${{ inputs.platforms || (contains(github.ref_name, '-android') && 'android' || 'android,windows,macos') }}
+      platforms: ${{ inputs.platforms || (contains(github.ref_name, '-android') && 'android' || (contains(github.ref_name, '-mac') && 'macos' || 'android,windows,macos')) }}

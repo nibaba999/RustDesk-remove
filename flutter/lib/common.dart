@@ -2589,7 +2589,7 @@ connect(BuildContext context, String id,
     String? connToken,
     bool? isSharedPassword}) async {
   if (id == '') return;
-  if (isMobile) {
+  if (!isWeb) {
     // Jakarta: pick the relay for this connection (auto / manual).
     await JkRelayManager.instance.prepare();
   }

@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/jk_relay.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -697,6 +698,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void initState() {
     super.initState();
+    JkRelayManager.instance.probeAll(); // Jakarta: warm up relay choice
     _updateTimer = periodic_immediate(const Duration(seconds: 1), () async {
       await gFFI.serverModel.fetchID();
       final error = await bind.mainGetError();
