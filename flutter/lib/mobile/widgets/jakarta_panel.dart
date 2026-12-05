@@ -313,11 +313,8 @@ extension _JkPanel on _JakartaKeysOverlayState {
       case _PKind.gap:
         return;
       case _PKind.key:
-        var k = p.k!;
-        final mods = _activeMods;
-        if (k.type == JkType.key && mods.isNotEmpty) k = k.withMods(mods);
-        _onDown(k);
-        if (_oneShot.isNotEmpty && k.type == JkType.key) _oneShot.clear();
+        // Armed modifiers are applied in _onDown, same as floating keys.
+        _onDown(p.k!);
         _refresh();
     }
   }

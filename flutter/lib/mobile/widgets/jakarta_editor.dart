@@ -293,7 +293,8 @@ extension _JkEditor on _JakartaKeysOverlayState {
                           const SizedBox(height: 4),
                           Text(
                               '当前：${e.describe(mac)}（共 ${e.comboSize} 个键）\n'
-                              '按下时：辅键依次按住 → 按主键 → 倒序松开。点键名可更换，点 × 删除。',
+                              '按下时：辅键依次按住 → 按主键 → 倒序松开。点键名可更换，点 × 删除。'
+                              '${e.modifierOnly ? '\n只有修饰键：点一下会先「预按」它，再点任意按键就组成组合（如先点 Ctrl 再点 ← = Ctrl+←）。想单独发送（如 Shift 切输入法），把高级里的触发方式改成「按住」。' : ''}',
                               style: const TextStyle(
                                   color: Colors.white60, fontSize: 12)),
                         ])));

@@ -239,6 +239,17 @@ String jkKeyName(String code, bool mac, {bool short = false}) {
   return _kJkKeyNames[code] ?? code;
 }
 
+const kJkModCodes = {
+  'VK_CONTROL',
+  'VK_SHIFT',
+  'VK_MENU',
+  'Meta',
+  'RControl',
+  'RShift',
+  'RAlt',
+  'RWin',
+};
+
 const _kModCtrl = 'VK_CONTROL';
 const _kModShift = 'VK_SHIFT';
 const _kModAlt = 'VK_MENU';
@@ -343,6 +354,17 @@ class JkKey {
         if (!_kLeftMods.contains(a) && a != key && seen.add(a)) a
     ];
   }
+
+  /// Every key of the combination, main key last.
+  List<String> get allCodes => [...auxAll, if (key.isNotEmpty) key];
+
+  /// A tap key made only of modifiers (Ctrl, ⇧, right Alt, …). Tapping it
+  /// arms the modifiers for the next key instead of sending them alone.
+  bool get modifierOnly =>
+      type == JkType.key &&
+      trigger == JkTrigger.tap &&
+      allCodes.isNotEmpty &&
+      allCodes.every(kJkModCodes.contains);
 
   /// Number of keys pressed together.
   int get comboSize => auxAll.length + (key.isEmpty ? 0 : 1);
@@ -486,12 +508,11 @@ class JkKey {
   /// A copy with extra modifiers turned on (same id).
   JkKey withMods(Iterable<String> extra) {
     final k = copy();
+    final all = k.auxAll;
     for (final m in extra) {
-      if (m == _kModCtrl) k.ctrl = true;
-      if (m == _kModShift) k.shift = true;
-      if (m == _kModAlt) k.alt = true;
-      if (m == _kModMeta) k.meta = true;
+      if (!all.contains(m) && m != k.key) all.add(m);
     }
+    k.auxAll = all;
     return k;
   }
 
@@ -719,49 +740,53 @@ class JkSender {
     }
   }
 
-  void keyTap(JkKey k) {
+  /// Short gap between the events of a combination. macOS only runs system
+  /// shortcuts (⌃← switch desktop, Mission Control, …) for real key-down
+  /// events in order, not for one key event with modifier flags.
+  static const _gap = Duration(milliseconds: 15);
+
+  Future<void> keyTap(JkKey k) async {
     if (!_allowed) return;
     final mods = k.mods;
-    if (k.aux.isNotEmpty) {
-      // A combination with extra keys: hold everything in order, tap the
-      // main key, then let go in reverse order.
-      for (final m in mods) {
-        _modDown(m);
-      }
-      for (final a in k.aux) {
-        _modDown(a);
-      }
-      if (k.key.isNotEmpty) {
-        final held = _modCount.keys.toList();
-        _raw(k.key, down: true, press: false, mods: held);
-        _raw(k.key, down: false, press: false, mods: held);
-      }
-      for (final a in k.aux.reversed) {
-        _modUp(a);
-      }
-      for (final m in mods.reversed) {
-        _modUp(m);
-      }
+    final pre = [...mods, ...k.aux];
+    if (pre.isEmpty) {
+      if (k.key.isEmpty) return;
+      // A single key: one press event (modifiers held by a hold/toggle key
+      // ride along as flags and stay down on their own).
+      _raw(k.key, down: true, press: true, mods: _modCount.keys.toList());
       return;
     }
-    if (k.key.isEmpty) {
-      // Modifier-only key: tap it down and up.
-      for (final m in mods) {
-        _modDown(m);
-      }
-      for (final m in mods.reversed) {
-        _modUp(m);
-      }
-      return;
+    // A combination, pressed the way fingers do it: first key down, second
+    // key down, …, main key down and up, then let go in reverse order.
+    for (final m in pre) {
+      _modDown(m);
+      await Future.delayed(_gap);
     }
-    // One press event carrying the modifiers as flags, as RustDesk's own
-    // soft keys do. Also sending separate modifier down/up events around it
-    // made the remote run the shortcut twice (e.g. ⌘V pasted twice).
-    // Modifiers already held by a hold/toggle key stay down on their own.
-    _raw(k.key, down: true, press: true, mods: [
-      ...mods,
-      ..._modCount.keys.where((m) => !mods.contains(m)),
-    ]);
+    if (k.key.isNotEmpty) {
+      final held = _modCount.keys.toList();
+      _raw(k.key, down: true, press: false, mods: held);
+      await Future.delayed(_gap);
+      _raw(k.key, down: false, press: false, mods: held);
+      await Future.delayed(_gap);
+    }
+    for (final m in pre.reversed) {
+      _modUp(m);
+    }
+  }
+
+  /// Holds [mods] down around a mouse click (e.g. Ctrl+click).
+  Future<void> mouseTapWith(JkKey k, Iterable<String> mods) async {
+    if (!_allowed) return;
+    final list = mods.toList();
+    for (final m in list) {
+      _modDown(m);
+    }
+    if (list.isNotEmpty) await Future.delayed(_gap);
+    await mouseTap(k);
+    if (list.isNotEmpty) await Future.delayed(_gap);
+    for (final m in list.reversed) {
+      _modUp(m);
+    }
   }
 
   void keyDown(JkKey k) {
@@ -1104,15 +1129,29 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       case JkType.mouse:
         switch (k.trigger) {
           case JkTrigger.tap:
-            if (k.type == JkType.mouse) {
-              _sender.mouseTap(k);
-            } else {
-              _sender.keyTap(k);
+            // Modifiers armed earlier (panel or floating modifier keys) apply
+            // to this key: tap Ctrl, then ← sends Ctrl+←.
+            final armed = _activeMods;
+            if (k.modifierOnly) {
+              for (final m in k.allCodes) {
+                _tapMod(m);
+              }
+              break;
             }
+            if (k.type == JkType.mouse) {
+              _sender.mouseTapWith(k, armed);
+            } else {
+              _sender.keyTap(armed.isEmpty ? k : k.withMods(armed));
+            }
+            if (armed.isNotEmpty) _oneShot.clear();
             _held[k.id] = () {}; // lit while the finger is down
             break;
           case JkTrigger.hold:
-            _press(k);
+            final armed = _activeMods;
+            _press(k.type == JkType.key && armed.isNotEmpty
+                ? k.withMods(armed)
+                : k);
+            if (armed.isNotEmpty) _oneShot.clear();
             break;
           case JkTrigger.toggle:
             if (_held.containsKey(k.id)) {
@@ -1185,6 +1224,10 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
       k.trigger == JkTrigger.toggle &&
       (k.type == JkType.key || k.type == JkType.mouse) &&
       _held.containsKey(k.id);
+
+  /// A floating modifier key glows while its modifiers are armed.
+  bool _modLit(JkKey k) =>
+      k.modifierOnly && k.allCodes.every(_activeMods.contains);
 
   void _press(JkKey k) {
     _release(k.id);
@@ -1742,7 +1785,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             _wheelHalf.remove(k.id);
             _onUp(k, completed: false);
           }),
-          child: _face(k, lit: _held.containsKey(k.id)),
+          child: _face(k, lit: _held.containsKey(k.id) || _modLit(k)),
         );
         break;
       default:
@@ -1751,7 +1794,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
           onPointerDown: (_) => setState(() => _onDown(k)),
           onPointerUp: (_) => setState(() => _onUp(k)),
           onPointerCancel: (_) => setState(() => _onUp(k, completed: false)),
-          child: _face(k, lit: _held.containsKey(k.id)),
+          child: _face(k, lit: _held.containsKey(k.id) || _modLit(k)),
         );
     }
     return Positioned(

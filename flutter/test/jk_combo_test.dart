@@ -28,5 +28,16 @@ void main() {
     expect(kJkMainKeys.length > 100, true);
     // old layouts without aux still load
     expect(JkKey.fromJson({'id': 'z', 'key': 'VK_V', 'ctrl': true}).aux, isEmpty);
+    // armed modifiers merge into a floating key
+    final left = JkKey(id: 'l', key: 'VK_LEFT');
+    final cl = left.withMods({'VK_CONTROL', 'RShift'});
+    expect(cl.ctrl, true);
+    expect(cl.aux, ['RShift']);
+    expect(cl.describe(true), '⌃+右⇧+←');
+    expect(left.ctrl, false); // original untouched
+    expect(JkKey(id: 'm', ctrl: true).modifierOnly, true);
+    expect(JkKey(id: 'm', key: 'RShift').modifierOnly, true);
+    expect(JkKey(id: 'm', key: 'VK_C', ctrl: true).modifierOnly, false);
+    expect(JkKey(id: 'm', ctrl: true, trigger: JkTrigger.hold).modifierOnly, false);
   });
 }
