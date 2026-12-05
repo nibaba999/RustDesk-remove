@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   copy:
@@ -24,7 +25,13 @@ jobs:
           tag="${GITHUB_REF_NAME#apk-request/}"
           mkdir out && cd out
           gh release download "$tag" --pattern '*.apk'
-          ls -l
+          # Also keep the flutter_rust_bridge output of the same build, so the
+          # Flutter UI can be rebuilt locally against this release's native lib.
+          run_id=$(gh run list --workflow jakarta-build.yml --branch "$tag" --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" -p 'bridge-artifact*' -D bridge || true
+          fi
+          ls -lR
           git init -q -b apk-out
           git config user.name ci; git config user.email ci@localhost
           git add . && git commit -qm "APK from $tag"
