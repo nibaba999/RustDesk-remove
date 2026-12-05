@@ -1746,6 +1746,9 @@ impl Connection {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            if crate::platform::macos_vd::is_supported() {
+                platform_additions.insert("jk_vd".into(), json!(true));
+            }
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -3448,7 +3451,7 @@ impl Connection {
                         let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
                         self.capture_displays(&add, &sub, &set).await;
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
                         if !self.view_camera {
                             self.toggle_virtual_display(t).await;
@@ -4298,6 +4301,31 @@ impl Connection {
         }
     }
 
+    // Jakarta super screen: a phone-shaped virtual display on macOS.
+    #[cfg(target_os = "macos")]
+    async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
+        let r = if t.on {
+            tokio::task::spawn_blocking(|| crate::platform::macos_vd::create().map(|_| ()))
+                .await
+                .unwrap_or_else(|e| Err(hbb_common::anyhow::anyhow!("{}", e)))
+        } else {
+            crate::platform::macos_vd::remove_all();
+            Ok(())
+        };
+        if let Err(e) = r {
+            log::error!("Jakarta VD: {}", e);
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Virtual display".to_owned(),
+                text: format!("Failed to create the virtual display: {}", e),
+                link: "".to_owned(),
+                ..Default::default()
+            });
+            self.send(msg_out).await;
+        }
+    }
+
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
@@ -4321,6 +4349,14 @@ impl Connection {
                             r.height as _,
                         )
                     {
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(_ok) = crate::platform::macos_vd::change_resolution_if_virtual(
+                        &name,
+                        r.width as _,
+                        r.height as _,
+                    ) {
                         return;
                     }
                     #[allow(unused_mut)]
@@ -6633,6 +6669,8 @@ mod raii {
                 display_service::restore_resolutions();
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
+                #[cfg(target_os = "macos")]
+                crate::platform::macos_vd::remove_all();
                 #[cfg(target_os = "linux")]
                 scrap::wayland::pipewire::try_close_session();
             }

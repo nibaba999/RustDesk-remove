@@ -13,6 +13,8 @@ pub mod win_device;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_vd;
 
 #[cfg(target_os = "macos")]
 pub mod delegate;

@@ -56,44 +56,120 @@ const kJkAutoLandscape = 'jk-auto-landscape';
 const kJkLockView = 'jk-lock-view';
 const kJkFitScreen = 'jk-fit-screen';
 
-/// "Super screen": asks the computer to render at a resolution shaped like
-/// this phone's landscape screen. A RustDesk virtual display (Windows) takes
-/// any size; a real monitor only the modes it reports, so the closest shape
-/// is chosen. Returns a message for the user.
+/// The computer can make a display shaped like this phone by itself:
+/// Jakarta on macOS 14+ (CGVirtualDisplay, built in), or an installed
+/// Windows peer with RustDesk's virtual display driver.
+bool jkCanMakeScreen(PeerInfo pi) =>
+    pi.platformAdditions['jk_vd'] == true ||
+    (pi.platform == kPeerPlatformWindows &&
+        pi.isInstalled &&
+        (pi.isRustDeskIdd || pi.isAmyuniIdd));
+
+/// Set while this session shows a screen it made.
+bool jkMadeScreen = false;
+
+(int, int) _jkPhonePixels() {
+  final mq = MediaQueryData.fromView(ui.window);
+  return (
+    (mq.size.longestSide * mq.devicePixelRatio).round(),
+    (mq.size.shortestSide * mq.devicePixelRatio).round()
+  );
+}
+
+/// "Super screen": the computer shows its desktop on a screen shaped like
+/// this phone. In order:
+/// 1. a screen already shaped like it (e.g. made earlier): switch to it;
+/// 2. make one (Mac built in / Windows virtual display), switch, size it;
+/// 3. otherwise the closest resolution of the current monitor.
+/// Returns a message for the user.
 Future<String> jkFitPhoneScreen(FFI ffi) async {
   final pi = ffi.ffiModel.pi;
-  final mq = MediaQueryData.fromView(ui.window);
-  // A screen already shaped like this phone (e.g. a Snug virtual screen on
-  // the Mac, or a virtual display made for it): just switch to it.
-  if (mq.size.height > 0 && pi.displays.length > 1) {
-    final want = mq.size.width / mq.size.height;
+  final (pw, ph) = _jkPhonePixels();
+  if (pw <= 0 || ph <= 0) return '无法读取手机屏幕尺寸';
+  final aspect = pw / ph;
+  if (pi.displays.length > 1) {
     for (var i = 0; i < pi.displays.length; i++) {
       final d = pi.displays[i];
       if (d.height <= 0) continue;
-      if (((d.width / d.height) - want).abs() < 0.06) {
+      if (((d.width / d.height) - aspect).abs() < 0.06) {
         if (i == pi.currentDisplay) return '已经在与手机比例匹配的屏幕上';
         openMonitorInTheSameTab(i, ffi, pi);
         return '已切换到与手机比例匹配的屏幕 ${i + 1}（${d.width}x${d.height}）';
       }
     }
   }
+  if (!ffi.ffiModel.keyboard) return '没有控制权限，无法使用超级屏';
+  if (jkCanMakeScreen(pi)) {
+    final r = await _jkMakeScreen(ffi, aspect, ph);
+    if (r != null) return r;
+  }
+  return _jkFitCurrent(ffi, aspect, ph);
+}
+
+Future<String?> _jkMakeScreen(FFI ffi, double aspect, int ph) async {
+  final pi = ffi.ffiModel.pi;
+  final mac = pi.platformAdditions['jk_vd'] == true;
+  final before = pi.displays
+      .map((d) => '${d.x},${d.y},${d.width},${d.height}')
+      .toList();
+  final n = pi.displays.length;
+  int index = 0; // Amyuni: 0 = add one
+  if (mac) {
+    index = 1;
+  } else if (pi.isRustDeskIdd) {
+    final used = pi.RustDeskVirtualDisplays;
+    index = List.generate(kMaxVirtualDisplayCount, (i) => i + 1)
+        .firstWhere((i) => !used.contains(i), orElse: () => 0);
+    if (index == 0) return null;
+  }
+  showToast('正在创建手机屏幕…');
+  await bind.sessionToggleVirtualDisplay(
+      sessionId: ffi.sessionId, index: index, on: true);
+  // Wait for the new screen to show up in the display list.
+  for (var t = 0; t < 40 && pi.displays.length <= n; t++) {
+    await Future.delayed(const Duration(milliseconds: 250));
+  }
+  if (pi.displays.length <= n) {
+    return '电脑没有创建出新屏幕（Mac 需 macOS 14 以上；Windows 需已安装并支持虚拟显示器）';
+  }
+  jkMadeScreen = true;
+  var idx = pi.displays.length - 1;
+  for (var i = 0; i < pi.displays.length; i++) {
+    final d = pi.displays[i];
+    if (!before.contains('${d.x},${d.y},${d.width},${d.height}') &&
+        (!mac || (d.width == 1776 && d.height == 800))) {
+      idx = i;
+      break;
+    }
+  }
+  openMonitorInTheSameTab(idx, ffi, pi);
+  await Future.delayed(const Duration(milliseconds: 1200));
+  if (mac) {
+    // Our Mac screen takes any size. ~3/4 of the phone's pixels keeps text
+    // readable.
+    final h = (ph * 0.75).round().clamp(640, 1080);
+    final w = ((h * aspect) / 8).round() * 8;
+    await bind.sessionChangeResolution(
+        sessionId: ffi.sessionId, display: idx, width: w, height: h);
+    return '超级屏已开启：电脑新建了 ${w}x$h 的手机屏幕（已设为主屏幕）';
+  }
+  return '超级屏已开启。${await _jkFitCurrent(ffi, aspect, ph)}';
+}
+
+Future<String> _jkFitCurrent(FFI ffi, double aspect, int ph) async {
+  final pi = ffi.ffiModel.pi;
   final display = pi.tryGetDisplayIfNotAllDisplay(display: pi.currentDisplay);
   if (display == null) return '请先选择单个显示器';
-  if (!ffi.ffiModel.keyboard) return '没有控制权限，无法更改分辨率';
-  final pw = mq.size.longestSide * mq.devicePixelRatio;
-  final ph = mq.size.shortestSide * mq.devicePixelRatio;
-  if (pw <= 0 || ph <= 0) return '无法读取手机屏幕尺寸';
-  final aspect = pw / ph;
   int w, h;
   if (display.isVirtualDisplayResolution) {
-    h = ph.round().clamp(720, 1080);
+    h = ph.clamp(720, 1080);
     w = ((h * aspect) / 8).round() * 8;
   } else {
     final list = pi.resolutions
         .where((r) => r.width >= 800 && r.height >= 500 && r.width > r.height)
         .toList();
     if (list.isEmpty) {
-      return '这台电脑没有提供可选分辨率。Windows 被控端可在「显示」菜单里开启虚拟显示器后再试。';
+      return '这台电脑没有提供可选分辨率';
     }
     double cost(Resolution r) =>
         (r.width / r.height - aspect).abs() * 10 +
@@ -112,6 +188,17 @@ Future<String> jkFitPhoneScreen(FFI ffi) async {
   return exact
       ? '已按手机屏幕比例切换为 ${w}x$h'
       : '电脑显示器不支持手机的屏幕比例，已切换为最接近的 ${w}x$h';
+}
+
+/// Removes the screen this session made and goes back to the first one.
+Future<String> jkCloseMadeScreen(FFI ffi) async {
+  final pi = ffi.ffiModel.pi;
+  if (pi.displays.isNotEmpty) openMonitorInTheSameTab(0, ffi, pi);
+  await Future.delayed(const Duration(milliseconds: 500));
+  await bind.sessionToggleVirtualDisplay(
+      sessionId: ffi.sessionId, index: kAllVirtualDisplay, on: false);
+  jkMadeScreen = false;
+  return '已关闭超级屏';
 }
 
 Future<String> jkRestoreResolution(FFI ffi) async {
@@ -274,6 +361,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    if (jkMadeScreen) {
+      // The computer also removes it when the last connection closes.
+      unawaited(bind.sessionToggleVirtualDisplay(
+          sessionId: sessionId, index: kAllVirtualDisplay, on: false));
+      jkMadeScreen = false;
+    }
     unawaited(bind.sessionClose(sessionId: sessionId));
     // https://github.com/flutter/flutter/issues/64935
     super.dispose();
@@ -1570,12 +1663,24 @@ void showOptions(
         contentPadding: EdgeInsets.zero,
         visualDensity: VisualDensity.compact,
         title: const Text('适配手机屏幕（超级屏）'),
-        subtitle: const Text('让电脑按手机屏幕比例重新输出画面'),
+        subtitle: const Text('电脑新建一块手机形状的屏幕（Mac / Windows），或按手机比例改分辨率'),
         onTap: () async {
           close();
           showToast(await jkFitPhoneScreen(gFFI));
         },
       ));
+      if (jkMadeScreen) {
+        popupDialogMenus.add(ListTile(
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: const Text('关闭超级屏'),
+          subtitle: const Text('移除电脑上为手机新建的屏幕'),
+          onTap: () async {
+            close();
+            showToast(await jkCloseMadeScreen(gFFI));
+          },
+        ));
+      }
       popupDialogMenus.add(ListTile(
         contentPadding: EdgeInsets.zero,
         visualDensity: VisualDensity.compact,
