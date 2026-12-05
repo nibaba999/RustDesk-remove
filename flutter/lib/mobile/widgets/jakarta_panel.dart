@@ -64,7 +64,7 @@ extension _JkPanel on _JakartaKeysOverlayState {
       final m = jsonDecode(s) as Map<String, dynamic>;
       _panelPage = ((m['page'] as num?)?.toInt() ?? 0).clamp(0, 3);
       _panelHP = ((m['hp'] as num?)?.toDouble() ?? 0.40).clamp(0.2, 0.75);
-      _panelHL = ((m['hl'] as num?)?.toDouble() ?? 0.55).clamp(0.3, 0.85);
+      _panelHL = ((m['hl'] as num?)?.toDouble() ?? 0.45).clamp(0.3, 0.85);
       _panelAlpha = ((m['a'] as num?)?.toDouble() ?? 0.85).clamp(0.3, 1.0);
     } catch (_) {}
   }
@@ -335,17 +335,23 @@ extension _JkPanel on _JakartaKeysOverlayState {
 
   Future<void> _sendText() async {
     final ctl = TextEditingController();
+    _set(() => _textOpen = true);
     final res = await showDialog<int>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('输入文字'),
+        scrollable: true,
+        insetPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        actionsPadding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
         content: TextField(
           controller: ctl,
           autofocus: true,
           minLines: 1,
-          maxLines: 5,
+          maxLines: 4,
           decoration: const InputDecoration(
-              hintText: '用手机输入法打好，一次发送到电脑当前光标处'),
+              labelText: '输入文字',
+              hintText: '打好后一次发送到电脑当前光标处'),
         ),
         actions: [
           TextButton(
@@ -360,6 +366,7 @@ extension _JkPanel on _JakartaKeysOverlayState {
         ],
       ),
     );
+    if (mounted) _set(() => _textOpen = false);
     final text = ctl.text;
     if (res == null || res == 0 || !_sender._allowed) return;
     if (text.isNotEmpty) {
@@ -564,8 +571,8 @@ extension _JkPanel on _JakartaKeysOverlayState {
           _savePanel();
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+          margin: const EdgeInsets.symmetric(horizontal: 1),
           decoration: BoxDecoration(
             color: on ? const Color(0xFF2196F3) : Colors.transparent,
             borderRadius: BorderRadius.circular(14),
@@ -583,8 +590,8 @@ extension _JkPanel on _JakartaKeysOverlayState {
           tooltip: tip,
           visualDensity: VisualDensity.compact,
           padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-          icon: Icon(i, color: Colors.white, size: 21),
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+          icon: Icon(i, color: Colors.white, size: 20),
           onPressed: onTap,
         );
 
@@ -604,8 +611,8 @@ extension _JkPanel on _JakartaKeysOverlayState {
       child: SizedBox(
         height: 40,
         child: Row(children: [
-          const SizedBox(width: 4),
-          const Icon(Icons.drag_handle, color: Colors.white54, size: 20),
+          const SizedBox(width: 2),
+          const Icon(Icons.drag_handle, color: Colors.white54, size: 18),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
@@ -633,6 +640,14 @@ extension _JkPanel on _JakartaKeysOverlayState {
         ]),
       ),
     );
+  }
+
+  /// Top edge of the open panel, or null when closed.
+  double? _panelTop(Size size) {
+    if (!jkPanelOpen.value || _editing || _textOpen) return null;
+    if (_panelCollapsed) return size.height - 40;
+    final landscape = size.width > size.height;
+    return size.height - (landscape ? _panelHL : _panelHP) * size.height - 40;
   }
 
   Widget _buildPanel(Size size) {

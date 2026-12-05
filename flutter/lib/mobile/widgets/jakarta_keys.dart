@@ -373,10 +373,11 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   // Docked panel state (see jakarta_panel.dart).
   int _panelPage = 0;
   double _panelHP = 0.40; // height fraction, portrait
-  double _panelHL = 0.55; // height fraction, landscape
+  double _panelHL = 0.45; // height fraction, landscape
   double _panelAlpha = 0.85;
   bool _panelCollapsed = false;
   bool _myEdit = false;
+  bool _textOpen = false;
   final Set<String> _oneShot = {};
   final Set<String> _locked = {};
   final Map<String, DateTime> _modTapAt = {};
@@ -638,11 +639,15 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
         ));
       }
       if (_visible || _editing) {
+        // Floating keys covered by the panel are hidden while it is open.
+        final panelTop = _panelTop(size);
         for (final k in _keys) {
-          if (k.float) children.add(_buildKey(k, size));
+          if (!k.float) continue;
+          if (panelTop != null && _rectOf(k, size).bottom > panelTop) continue;
+          children.add(_buildKey(k, size));
         }
       }
-      if (jkPanelOpen.value && !_editing) {
+      if (jkPanelOpen.value && !_editing && !_textOpen) {
         children.add(_buildPanel(size));
       }
       if (_editing) children.add(_buildToolbar());
@@ -849,8 +854,13 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   Widget _buildSwitch(Size size) {
     final left = (_switchPos.dx * size.width - _switchSize / 2)
         .clamp(0.0, math.max(0.0, size.width - _switchSize));
-    final top = (_switchPos.dy * size.height - _switchSize / 2)
+    var top = (_switchPos.dy * size.height - _switchSize / 2)
         .clamp(0.0, math.max(0.0, size.height - _switchSize));
+    // Keep the switch clear of the open panel.
+    final panelTop = _panelTop(size);
+    if (panelTop != null && top + _switchSize > panelTop - 4) {
+      top = math.max(0.0, panelTop - _switchSize - 8);
+    }
     final on = _visible || _editing;
     return Positioned(
       left: left.toDouble(),
