@@ -1000,6 +1000,11 @@ class JkSender {
   }
 }
 
+/// One switch for the on-screen keys and the session toolbar: the edge
+/// switch and the toolbar's collapse button both flip it, and the remote page
+/// shows its bottom toolbar while it is true.
+final jkKeysShown = ValueNotifier<bool>(true);
+
 class JakartaKeysOverlay extends StatefulWidget {
   final FFI ffi;
   final String peerId;
@@ -1083,6 +1088,9 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     jkPanelOpen.addListener(_onPanelToggle);
     _loadPanel();
     _visible = bind.mainGetLocalOption(key: _visibleKey) != 'N';
+    jkKeysShown.addListener(_onShownChanged);
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => jkKeysShown.value = _visible);
     try {
       final s = bind.mainGetLocalOption(key: _switchKey);
       if (s.isNotEmpty) {
@@ -1099,6 +1107,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     jkPanelOpen.removeListener(_onPanelToggle);
+    jkKeysShown.removeListener(_onShownChanged);
     _releaseAll();
     super.dispose();
   }
@@ -1994,10 +2003,9 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
                   setState(() {
                     _editing = false;
                     _selected = null;
-                    _visible = false;
                   });
-                  bind.mainSetLocalOption(key: _visibleKey, value: 'N');
-                  showToast('按键已隐藏，轻点边上的开关可再显示');
+                  _setVisible(false);
+                  showToast('按键和工具栏已隐藏，轻点边上的开关可再显示');
                 }),
                 _toolBtn(Icons.check, '完成', _finishEditing,
                     color: const Color(0xFFFFC56D)),
@@ -2185,9 +2193,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             return;
           }
           _releaseAll();
-          setState(() => _visible = !_visible);
-          bind.mainSetLocalOption(
-              key: _visibleKey, value: _visible ? 'Y' : 'N');
+          _setVisible(!_visible);
         },
         onLongPress: () {
           HapticFeedback.mediumImpact();
@@ -2260,9 +2266,21 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     setState(() {
       _editing = false;
       _selected = null;
-      _visible = true;
     });
-    bind.mainSetLocalOption(key: _visibleKey, value: 'Y');
+    _setVisible(true);
+  }
+
+  /// Shows or hides the keys and the toolbar together.
+  void _setVisible(bool v) {
+    if (_visible != v) setState(() => _visible = v);
+    bind.mainSetLocalOption(key: _visibleKey, value: v ? 'Y' : 'N');
+    jkKeysShown.value = v;
+  }
+
+  void _onShownChanged() {
+    if (!mounted || jkKeysShown.value == _visible) return;
+    _releaseAll();
+    _setVisible(jkKeysShown.value);
   }
 
   void _addKey({bool float = true}) {

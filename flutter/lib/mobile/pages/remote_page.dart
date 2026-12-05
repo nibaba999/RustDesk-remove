@@ -288,6 +288,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // Android: also hears the input method committing text without changing
     // it (end of composing), which `onChanged` misses.
     _textController.addListener(_jkOnTextValue);
+    jkKeysShown.addListener(_jkOnKeysShown);
     jkSessionOrientation(true);
     CanvasModel.jkLockView =
         bind.mainGetLocalOption(key: kJkLockView) != 'N';
@@ -364,6 +365,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
+    jkKeysShown.removeListener(_jkOnKeysShown);
     if (jkMadeScreen) {
       // The computer also removes it when the last connection closes.
       unawaited(bind.sessionToggleVirtualDisplay(
@@ -597,6 +599,20 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  /// The on-screen keys are shown (their switch also controls the toolbar).
+  bool get _jkHasKeys =>
+      gFFI.ffiModel.pi.isSet.isTrue &&
+      !gFFI.ffiModel.isPeerAndroid &&
+      !gFFI.ffiModel.viewOnly &&
+      gFFI.ffiModel.keyboard;
+
+  void _jkOnKeysShown() {
+    if (!mounted || !_jkHasKeys) return;
+    if (_showBar != jkKeysShown.value) {
+      setState(() => _showBar = jkKeysShown.value);
+    }
+  }
+
   void _jkOnTextValue() {
     if (isIOS) return;
     handleSoftKeyboardInput(_textController.text);
@@ -678,7 +694,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final keyboardIsVisible =
         keyboardVisibilityController.isVisible && _showEdit;
-    final showActionButton = !_showBar || keyboardIsVisible || _showGestureHelp;
+    // Jakarta: with the on-screen keys, their edge switch also brings the
+    // toolbar back, so no extra round button sits in the corner.
+    final showActionButton = (!_showBar && !_jkHasKeys) ||
+        keyboardIsVisible ||
+        _showGestureHelp;
 
     return WillPopScope(
       onWillPop: () async {
@@ -712,6 +732,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         _showGestureHelp = false;
                       } else {
                         _showBar = !_showBar;
+                        if (_jkHasKeys) jkKeysShown.value = _showBar;
                       }
                     });
                   }),
@@ -764,10 +785,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                   // Jakarta: on-screen keys sit above the
                                   // touch region, so touches on a key never
                                   // reach the remote as clicks.
-                                  if (gFFI.ffiModel.pi.isSet.isTrue &&
-                                      !gFFI.ffiModel.isPeerAndroid &&
-                                      !gFFI.ffiModel.viewOnly &&
-                                      gFFI.ffiModel.keyboard)
+                                  if (_jkHasKeys)
                                     Positioned.fill(
                                       child: JakartaKeysOverlay(
                                           ffi: gFFI,
@@ -905,6 +923,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ? null
                     : () {
                         setState(() => _showBar = !_showBar);
+                        if (_jkHasKeys) jkKeysShown.value = _showBar;
                       },
               )),
         ],
