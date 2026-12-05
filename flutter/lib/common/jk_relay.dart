@@ -575,6 +575,12 @@ class _JkRelayPageState extends State<JkRelayPage> {
         title: const Text('中继服务器'),
         actions: [
           IconButton(
+            tooltip: '教程',
+            icon: const Icon(Icons.help_outline),
+            onPressed: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const JkRelayHelpPage())),
+          ),
+          IconButton(
             tooltip: '重新测速',
             icon: m.probing
                 ? const SizedBox(
@@ -680,4 +686,70 @@ class _JkRelayPageState extends State<JkRelayPage> {
         ),
         child: Text(t, style: const TextStyle(fontSize: 11)),
       );
+}
+
+/// Short in-app version of deploy/relay/中继服务器教程.md.
+class JkRelayHelpPage extends StatelessWidget {
+  const JkRelayHelpPage({Key? key}) : super(key: key);
+
+  static const _sections = <(String, List<String>)>[
+    (
+      '一、操作指引',
+      [
+        '中继是什么：手机和电脑无法直连时，画面经过一台公网服务器转发，这台就是中继。画面端到端加密，中继看不到内容。离你越近、带宽越大，越流畅。',
+        '流程：买云服务器 → 运行一键安装脚本 → 云控制台放行端口 → 在这里添加服务器 → 选择使用方式 → 照常连接电脑。',
+        '添加：本页右下角“添加自己的服务器”，填名称、地址、所在地区，保存后会自动测速。',
+        '使用方式：自动选择（推荐，按延迟/抖动/丢包和地区自动挑）；手动指定（固定一台）；服务器分配（原版行为）。',
+        '连接时无需额外操作；能直连就不走中继；选中的中继连不上会自动退回默认中继。被控电脑不用设置。',
+      ]
+    ),
+    (
+      '二、配置与安装',
+      [
+        '配置：1 核 CPU、512 MB–1 GB 内存、64 位 Linux（推荐 Ubuntu 22.04/24.04，x86_64 或 ARM64），必须有公网 IP。带宽最关键：每路远程约 1–4 Mbps，建议 10 Mbps 以上。',
+        '机房：选离你和电脑都近的。国内用国内机房，海外用海外机房，可以都加上。',
+        '端口：TCP 21117 必须放行。系统防火墙脚本会自动放行；云控制台的“安全组/防火墙”要自己加一条：入方向、TCP 21117、来源 0.0.0.0/0、允许。',
+        '安装：把 install-relay.sh 上传到服务器 /root/，运行\nsudo bash /root/install-relay.sh\n看到“中继服务器已安装并启动”即完成。',
+        '国内服务器下载不了 GitHub 时：在电脑上下载 rustdesk-server-linux-amd64.zip（ARM 服务器用 arm64v8），一起上传到 /root/，运行\nsudo ZIP=/root/rustdesk-server-linux-amd64.zip bash /root/install-relay.sh',
+        '换端口：sudo PORT=31117 bash /root/install-relay.sh（安全组和地址都要用新端口）。',
+        '维护：查看状态 bash /root/install-relay.sh status；卸载 bash /root/install-relay.sh uninstall。',
+      ]
+    ),
+    (
+      '三、数据填写说明',
+      [
+        '需要的数据：服务器公网 IP（脚本最后会打印，或在云控制台“公网 IP”处查看，不要用内网 IP）、端口（默认 21117）、服务器所在地区。密钥不用填，脚本和 App 已内置。',
+        '名称：自己起，如“上海”。',
+        '地址：端口是 21117 只填 IP 或域名，如 123.45.67.89；其他端口写成 IP:端口，如 123.45.67.89:31117。不要加 http://，不要有空格。',
+        '所在地区：按服务器位置选，中国大陆选“国内”，其他选“海外”。',
+        '保存后显示毫秒数就能用了；显示“连不上”多半是安全组没放行 21117，其次是填了内网 IP 或服务没启动。',
+      ]
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('中继服务器教程')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          for (final sec in _sections) ...[
+            Text(sec.$1,
+                style: t.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            for (final p in sec.$2)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SelectableText('• $p', style: t.bodyMedium),
+              ),
+            const SizedBox(height: 12),
+          ],
+          Text('完整图文教程和安装脚本请向提供者索取。',
+              style: t.bodySmall?.copyWith(color: Colors.grey)),
+        ],
+      ),
+    );
+  }
 }
