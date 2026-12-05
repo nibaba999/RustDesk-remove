@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../../common/jk_relay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
@@ -30,7 +31,9 @@ class SettingsPage extends StatefulWidget implements PageShape {
   final icon = Icon(Icons.settings);
 
   @override
-  final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
+  // Jakarta: no camera permission on Android, so no QR scanning there.
+  final appBarActions =
+      bind.isDisableSettings() || isAndroid ? [] : [ScanButton()];
 
   @override
   State<SettingsPage> createState() => _SettingsState();
@@ -721,6 +724,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                     _isUsingPublicServer = await bind.mainIsUsingPublicServer();
                     setState(callback);
                   });
+                }),
+          if (!disabledSettings && !_hideNetwork)
+            SettingsTile(
+                title: const Text('中继服务器'),
+                description: const Text('自动选择 / 手动指定 / 自己的服务器'),
+                leading: const Icon(Icons.alt_route),
+                onPressed: (context) {
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => const JkRelayPage()));
                 }),
           if (!_hideNetwork && !_hideProxy)
             SettingsTile(

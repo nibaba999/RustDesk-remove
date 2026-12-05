@@ -17,7 +17,7 @@ permissions:
   actions: read
 
 env:
-  BASE_TAG: v1.4.9-j4-android
+  BASE_TAG: v1.4.9-j7-android
   FLUTTER_VERSION: "3.24.5"
 
 jobs:
