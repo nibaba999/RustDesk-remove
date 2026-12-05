@@ -285,6 +285,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // Android: also hears the input method committing text without changing
+    // it (end of composing), which `onChanged` misses.
+    _textController.addListener(_jkOnTextValue);
     jkSessionOrientation(true);
     CanvasModel.jkLockView =
         bind.mainGetLocalOption(key: kJkLockView) != 'N';
@@ -549,7 +552,15 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     }
   }
 
+  /// Android soft keyboard. Jakarta: Chinese pinyin and voice input put
+  /// text in the field before it is final ("nihao" before "你好", "一" before
+  /// "1"). Nothing is sent while the input method is still composing; once it
+  /// commits, only the difference from what was sent is typed on the
+  /// computer (backspaces for what changed, then the new text).
   void _handleNonIOSSoftKeyboardInput(String newValue) {
+    final v = _textController.value;
+    if (v.isComposingRangeValid && !v.composing.isCollapsed) return;
+    if (newValue == _value) return;
     var oldValue = _value;
     _value = newValue;
     if (oldValue.isNotEmpty &&
@@ -559,35 +570,36 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // clipboard
       oldValue = '';
     }
-    if (newValue.length == oldValue.length) {
-      // ?
-    } else if (newValue.length < oldValue.length) {
-      final char = 'VK_BACK';
-      inputModel.inputKey(char);
-    } else {
-      final content = newValue.substring(oldValue.length);
-      if (content.length > 1) {
-        if (oldValue != '' &&
-            content.length == 2 &&
-            (content == '""' ||
-                content == '()' ||
-                content == '[]' ||
-                content == '<>' ||
-                content == "{}" ||
-                content == '”“' ||
-                content == '《》' ||
-                content == '（）' ||
-                content == '【】')) {
-          // can not only input content[0], because when input ], [ are also auo insert, which cause ] never be input
-          bind.sessionInputString(sessionId: sessionId, value: content);
-          _openKeyboardUnlocked();
-          return;
-        }
-        bind.sessionInputString(sessionId: sessionId, value: content);
-      } else {
-        inputChar(content);
-      }
+    final o = oldValue.runes.toList();
+    final n = newValue.runes.toList();
+    var common = 0;
+    while (common < o.length && common < n.length && o[common] == n[common]) {
+      common++;
     }
+    for (var i = common; i < o.length; i++) {
+      inputModel.inputKey('VK_BACK');
+    }
+    if (common >= n.length) return;
+    final content = String.fromCharCodes(n.sublist(common));
+    if (content.length == 1 && content.codeUnitAt(0) < 128) {
+      inputChar(content);
+      return;
+    }
+    // Chinese, emoji, whole words: typed as text, not as key presses.
+    bind.sessionInputString(sessionId: sessionId, value: content);
+    if (o.length == common &&
+        oldValue.isNotEmpty &&
+        const ['""', '()', '[]', '<>', '{}', '”“', '《》', '（）', '【】']
+            .contains(content)) {
+      // Auto-paired brackets: reset the field so the closing one is not
+      // swallowed next time.
+      _openKeyboardUnlocked();
+    }
+  }
+
+  void _jkOnTextValue() {
+    if (isIOS) return;
+    handleSoftKeyboardInput(_textController.text);
   }
 
   // handle mobile virtual keyboard
@@ -950,7 +962,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       //      2. The button will trigger `onKeyEvent` if the text field is empty.
                       // ko/zh/ja input method: the button will trigger `onKeyEvent`
                       //                     and the event will not popup if `KeyEventResult.handled` is returned.
-                      onChanged: handleSoftKeyboardInput,
+                      onChanged: isIOS ? handleSoftKeyboardInput : null,
                     ).workaroundFreezeLinuxMint(),
             ),
           ];
