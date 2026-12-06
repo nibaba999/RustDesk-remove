@@ -94,6 +94,9 @@ pub mod helper;
 pub mod io_loop;
 pub mod screenshot;
 
+/// Jakarta: how long a chosen relay gets for the computer to join before
+/// the next one is tried.
+const JK_RELAY_JOIN_MS: u64 = 10_000;
 pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
 // Empirical restart reconnect grace window.
@@ -576,14 +579,15 @@ impl Client {
                                 if addr == offered {
                                     break;
                                 }
-                                match Self::request_relay(
+                                match Self::jk_try_relay(
                                     &peer,
                                     cand.clone(),
                                     &rendezvous_server,
-                                    !signed_id_pk.is_empty(),
+                                    &signed_id_pk,
                                     &key,
                                     &token,
                                     conn_type,
+                                    JK_RELAY_JOIN_MS,
                                 )
                                 .await
                                 {
@@ -599,7 +603,9 @@ impl Client {
                                 }
                             }
                         }
-                        let (conn, kcp, typ) = if let Some(c) = jk_conn {
+                        let mut jk_pk = None;
+                        let (conn, kcp, typ) = if let Some((c, pk)) = jk_conn {
+                            jk_pk = Some(pk);
                             (Ok(c), None, "Relay")
                         } else {
                         Config::set_option("jk-relay-used".to_owned(), offered.clone());
@@ -628,8 +634,13 @@ impl Client {
                         let mut conn = conn?;
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
-                        let pk =
-                            Self::secure_connection(&peer, signed_id_pk, &key, &mut conn).await?;
+                        let pk = match jk_pk {
+                            Some(pk) => pk,
+                            None => {
+                                Self::secure_connection(&peer, signed_id_pk, &key, &mut conn)
+                                    .await?
+                            }
+                        };
                         return Ok((
                             (conn, typ == "IPv6", pk, kcp, typ),
                             (feedback, rendezvous_server),
@@ -776,6 +787,7 @@ impl Client {
         };
 
         let mut direct = !conn.is_err();
+        let mut jk_pk: Option<Option<Vec<u8>>> = None;
         if interface.is_force_relay() {
             crate::jk_trace(peer_id, "设置为只走中继，跳过直连");
         } else if conn.is_ok() {
@@ -806,18 +818,28 @@ impl Client {
             }
             if !relays.is_empty() {
                 let mut last = Err(anyhow!("no relay server"));
-                for r in relays {
+                let n = relays.len();
+                for (i, r) in relays.into_iter().enumerate() {
                     log::info!("Jakarta: trying relay {}", r);
-                    last = Self::request_relay(
+                    let wait = if i + 1 < n { JK_RELAY_JOIN_MS } else { READ_TIMEOUT };
+                    last = match Self::jk_try_relay(
                         peer_id,
                         r.clone(),
                         rendezvous_server,
-                        !signed_id_pk.is_empty(),
+                        &signed_id_pk,
                         key,
                         token,
                         conn_type,
+                        wait,
                     )
-                    .await;
+                    .await
+                    {
+                        Ok((c, pk)) => {
+                            jk_pk = Some(pk);
+                            Ok(c)
+                        }
+                        Err(e) => Err(e),
+                    };
                     let addr = crate::jk_split_relay(&r).0;
                     if last.is_ok() {
                         crate::jk_trace(peer_id, &format!("中继 {} 成功", addr));
@@ -847,7 +869,10 @@ impl Client {
             start.elapsed(),
             punch_type
         );
-        let res = Self::secure_connection(peer_id, signed_id_pk, key, &mut conn).await;
+        let res = match jk_pk {
+            Some(pk) => Ok(pk),
+            None => Self::secure_connection(peer_id, signed_id_pk, key, &mut conn).await,
+        };
         let pk: Option<Vec<u8>> = match res {
             Ok(pk) => pk,
             Err(e) => {
@@ -937,6 +962,42 @@ impl Client {
             }
         }
         Ok(option_pk)
+    }
+
+    /// Jakarta: a relay only counts once the computer has joined it and the
+    /// handshake is done. Opening a TCP connection is not enough: a wrong port
+    /// (e.g. the ID server's) accepts it and then never pairs, which used to
+    /// leave the phone "connecting" with no fallback.
+    async fn jk_try_relay(
+        peer: &str,
+        relay_server: String,
+        rendezvous_server: &str,
+        signed_id_pk: &[u8],
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        wait_ms: u64,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        let mut c = Self::request_relay(
+            peer,
+            relay_server,
+            rendezvous_server,
+            !signed_id_pk.is_empty(),
+            key,
+            token,
+            conn_type,
+        )
+        .await?;
+        match timeout(
+            wait_ms,
+            Self::secure_connection(peer, signed_id_pk.to_vec(), key, &mut c),
+        )
+        .await
+        {
+            Ok(Ok(pk)) => Ok((c, pk)),
+            Ok(Err(e)) => bail!("对方没有接入（{}）", e),
+            Err(_) => bail!("{} 秒内对方没有接入：端口可能不是中继端口（hbbr），或对方连不上这台中继", wait_ms / 1000),
+        }
     }
 
     /// Request a relay connection to the server.

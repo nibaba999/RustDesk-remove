@@ -31,17 +31,25 @@ const kJkDefaultKey = 'Oozfe3lNU3bSETwvwruxSqQVs5jjzE50ZlKRZcNjx+4=';
 
 /// Result of logging in to a relay with its key.
 class JkVerify {
-  /// 'ok', 'key' (refused: wrong key / not a RustDesk relay), 'down'.
+  /// 'ok'; 'key' (refused: wrong key); 'notrelay' (the port takes the login
+  /// but never pairs two sides: usually the ID server's port); 'down'.
   final String state;
   final int? ms;
+
+  /// Set when the given port was wrong and this port is the real relay.
+  final int? fixedPort;
   final DateTime at;
-  JkVerify(this.state, [this.ms]) : at = DateTime.now();
+  JkVerify(this.state, [this.ms, this.fixedPort]) : at = DateTime.now();
   bool get ok => state == 'ok';
   String get label => state == 'ok'
-      ? '可用（$ms ms）'
+      ? fixedPort != null
+          ? '可用（$ms ms）。原端口是 ID 服务器的，已自动改成中继端口 $fixedPort'
+          : '可用（$ms ms）'
       : state == 'key'
-          ? '密钥不对，或不是 RustDesk 中继'
-          : '连不上';
+          ? '密钥不对'
+          : state == 'notrelay'
+              ? '这个端口不是中继（像是 ID 服务器端口），请填中继 hbbr 的端口'
+              : '连不上';
 }
 
 class JkRelay {
@@ -196,42 +204,90 @@ class JkRelayManager extends ChangeNotifier {
 
   // ------------------------------------------------- verify (login with key)
 
-  /// Logs in to the relay with its key, as a real connection would. A
-  /// RustDesk relay keeps the connection open (waiting for the other side)
-  /// when the key is right and closes it at once when it is wrong.
+  /// Checks the relay the way a real connection uses it: two sides log in
+  /// with the same session id and key, and bytes sent by one must reach the
+  /// other. A wrong key gets the connection closed at once; an ID server
+  /// (hbbs) port takes the login but never pairs, so it is told apart too.
   static Future<JkVerify> verifyRelay(JkRelay r) async {
+    final v = await _pairTest(r.host, r.port, _keyOf(r));
+    if (v.state == 'notrelay') {
+      // Common slip: the ID server's port (hbbs, 21116 / x) instead of the
+      // relay's, which is the next one (hbbr, 21117 / x+1).
+      final next = await _pairTest(r.host, r.port + 1, _keyOf(r));
+      if (next.ok) return JkVerify('ok', next.ms, r.port + 1);
+    }
+    return v;
+  }
+
+  static String _keyOf(JkRelay r) {
     var key = r.key;
     if (key.isEmpty) key = bind.mainGetOptionSync(key: 'key');
     if (key.isEmpty) key = kJkDefaultKey;
+    return key;
+  }
+
+  static Future<JkVerify> _pairTest(String host, int port, String key) async {
+    final uuid = _uuid();
     final sw = Stopwatch()..start();
-    Socket s;
+    Socket a;
     try {
-      s = await Socket.connect(r.host, r.port,
+      a = await Socket.connect(host, port,
           timeout: const Duration(milliseconds: 2500));
     } catch (_) {
       return JkVerify('down');
     }
     final ms = max(1, sw.elapsedMilliseconds);
-    final closed = Completer<void>();
-    s.listen((_) {}, onDone: () {
-      if (!closed.isCompleted) closed.complete();
-    }, onError: (_) {
-      if (!closed.isCompleted) closed.complete();
-    }, cancelOnError: true);
+    Socket? b;
     try {
-      s.add(_relayLogin(key));
-      await s.flush();
+      final aClosed = Completer<void>();
+      a.listen((_) {}, onDone: () {
+        if (!aClosed.isCompleted) aClosed.complete();
+      }, onError: (_) {
+        if (!aClosed.isCompleted) aClosed.complete();
+      }, cancelOnError: true);
+      a.add(_relayLogin(key, uuid));
+      await a.flush();
+      // A wrong key is refused at once.
+      try {
+        await aClosed.future.timeout(const Duration(milliseconds: 1200));
+        return JkVerify('key', ms);
+      } on TimeoutException catch (_) {}
+      b = await Socket.connect(host, port,
+          timeout: const Duration(milliseconds: 2500));
+      final got = Completer<bool>();
+      final probe = utf8.encode('jk-pair-$uuid');
+      final buf = <int>[];
+      b.listen((d) {
+        buf.addAll(d);
+        if (!got.isCompleted &&
+            utf8.decode(buf, allowMalformed: true).contains('jk-pair-$uuid')) {
+          got.complete(true);
+        }
+      }, onDone: () {
+        if (!got.isCompleted) got.complete(false);
+      }, onError: (_) {
+        if (!got.isCompleted) got.complete(false);
+      }, cancelOnError: true);
+      b.add(_relayLogin(key, uuid));
+      await b.flush();
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (aClosed.isCompleted) return JkVerify('notrelay', ms);
+      a.add(probe);
+      await a.flush();
+      final paired = await got.future
+          .timeout(const Duration(milliseconds: 3000), onTimeout: () => false);
+      return paired ? JkVerify('ok', ms) : JkVerify('notrelay', ms);
     } catch (_) {
-      s.destroy();
-      return JkVerify('key', ms);
+      return JkVerify('notrelay', ms);
+    } finally {
+      a.destroy();
+      b?.destroy();
     }
-    var refused = false;
-    try {
-      await closed.future.timeout(const Duration(milliseconds: 2000));
-      refused = true;
-    } catch (_) {}
-    s.destroy();
-    return refused ? JkVerify('key', ms) : JkVerify('ok', ms);
+  }
+
+  static String _uuid() {
+    final rnd = Random();
+    return List.generate(32, (_) => rnd.nextInt(16).toRadixString(16)).join();
   }
 
   static List<int> _varint(int v) {
@@ -251,10 +307,7 @@ class JkRelayManager extends ChangeNotifier {
 
   /// RendezvousMessage{request_relay: RequestRelay{uuid, licence_key}} in
   /// RustDesk's length-prefixed framing.
-  static List<int> _relayLogin(String key) {
-    final rnd = Random();
-    final uuid = List.generate(32, (_) => rnd.nextInt(16).toRadixString(16))
-        .join();
+  static List<int> _relayLogin(String key, String uuid) {
     final rr = [..._pbStr(2, 'jk-verify-$uuid'), ..._pbStr(6, key)];
     final msg = [..._varint((18 << 3) | 2), ..._varint(rr.length), ...rr];
     final n = msg.length;
@@ -273,6 +326,10 @@ class JkRelayManager extends ChangeNotifier {
 
   Future<JkVerify> verify(JkRelay r) async {
     final v = await verifyRelay(r);
+    if (v.ok && v.fixedPort != null) {
+      r.port = v.fixedPort!;
+      await upsert(r);
+    }
     verifies[r.id] = v;
     _pickBest();
     notifyListeners();
@@ -425,6 +482,7 @@ class JkRelayManager extends ChangeNotifier {
     notifyListeners();
     try {
       final list = relays.where((r) => r.enabled).toList();
+      var fixed = false;
       final results = await Future.wait([
         _detectRegion(),
         ...list.map((r) => _probe(r.host, r.port)),
@@ -433,8 +491,15 @@ class JkRelayManager extends ChangeNotifier {
       myRegion = results[0] as String?;
       for (var i = 0; i < list.length; i++) {
         probes[list[i].id] = results[i + 1] as JkProbe;
-        verifies[list[i].id] = results[i + 1 + list.length] as JkVerify;
+        final v = results[i + 1 + list.length] as JkVerify;
+        verifies[list[i].id] = v;
+        if (v.ok && v.fixedPort != null) {
+          // The ID server's port was entered; keep the real relay port.
+          list[i].port = v.fixedPort!;
+          fixed = true;
+        }
       }
+      if (fixed) await _save();
       probedAt = DateTime.now();
       _pickBest();
     } finally {
@@ -733,7 +798,7 @@ class _JkRelayPageState extends State<JkRelayPage> {
                 keyboardType: TextInputType.url,
                 decoration: InputDecoration(
                     labelText: '地址',
-                    hintText: 'IP 或域名，端口默认 21117',
+                    hintText: 'IP 或域名:中继端口（默认 21117，不是 ID 服务器的 21116）',
                     errorText: err)),
             TextField(
                 controller: key,
@@ -1078,7 +1143,7 @@ class JkRelayHelpPage extends StatelessWidget {
       [
         '需要的数据：服务器公网 IP（脚本最后会打印，或在云控制台“公网 IP”处查看，不要用内网 IP）、端口（默认 21117）、服务器所在地区、密钥。用一键脚本装的不用填密钥；自己用 -k 设了密钥的，把密钥填上（就是以往 RustDesk 里填的 Key），保存后会自动验证。',
         '名称：自己起，如“上海”。',
-        '地址：端口是 21117 只填 IP 或域名，如 123.45.67.89；其他端口写成 IP:端口，如 123.45.67.89:31117。不要加 http://，不要有空格。',
+        '地址：填中继（hbbr）的端口，不是 ID 服务器（hbbs）的端口。默认中继端口 21117 时只填 IP 或域名，如 123.45.67.89；改过端口的写成 IP:端口，如 123.45.67.89:21002。中继端口通常是 ID 服务器端口 +1（21116→21117，21001→21002），填成 ID 服务器端口时，验证会自动改过来。不要加 http://，不要有空格。',
         '所在地区：按服务器位置选，中国大陆选“国内”，其他选“海外”。',
         '保存后显示毫秒数就能用了；显示“连不上”多半是安全组没放行 21117，其次是填了内网 IP 或服务没启动。',
       ]
