@@ -142,7 +142,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // Android: also hears the input method committing text without changing
     // it (end of composing), which `onChanged` misses.
     _textController.addListener(_jkOnTextValue);
-    jkKeysShown.addListener(_jkOnKeysShown);
     jkSessionOrientation(true);
     CanvasModel.jkLockView =
         bind.mainGetLocalOption(key: kJkLockView) != 'N';
@@ -219,7 +218,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     // down. The reconnect then re-attaches to the leaked session and is stuck on
     // "Connecting...". Dispatching it here makes teardown happen synchronously on
     // pop; the `sessionClose` in `gFFI.close()` becomes a no-op once removed.
-    jkKeysShown.removeListener(_jkOnKeysShown);
     // The computer also removes it when the last connection closes.
     jkForgetMadeScreen(gFFI, plugOut: true);
     unawaited(bind.sessionClose(sessionId: sessionId));
@@ -456,12 +454,29 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.ffiModel.viewOnly &&
       gFFI.ffiModel.keyboard;
 
-  void _jkOnKeysShown() {
-    if (!mounted || !_jkHasKeys) return;
-    if (_showBar != jkKeysShown.value) {
-      setState(() => _showBar = jkKeysShown.value);
-    }
-  }
+  /// Session actions in the floating ball's menu (it replaces the bottom
+  /// toolbar while the on-screen keys are in use).
+  List<JkBallItem> _jkBallItems() => [
+        if (jkMadeScreen(gFFI))
+          JkBallItem(Icons.close_fullscreen, '关闭超级屏',
+              () async => showToast(await jkCloseMadeScreen(gFFI)),
+              active: true)
+        else
+          JkBallItem(Icons.fit_screen, '超级屏',
+              () async => showToast(await jkFitPhoneScreen(gFFI))),
+        JkBallItem(Icons.tv, '显示', () {
+          setState(() => _showEdit = false);
+          showOptions(context, widget.id, gFFI.dialogManager);
+        }),
+        JkBallItem(Icons.message_outlined, '聊天',
+            () => onPressedTextChat(widget.id)),
+        JkBallItem(Icons.more_horiz, '更多', () {
+          setState(() => _showEdit = false);
+          showActions(widget.id);
+        }),
+        JkBallItem(Icons.power_settings_new, '断开',
+            () => clientClose(sessionId, gFFI)),
+      ];
 
   void _jkOnTextValue() {
     if (isIOS) return;
@@ -536,7 +551,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget _bottomWidget() => _showGestureHelp
       ? getGestureHelp()
-      : (_showBar && gFFI.ffiModel.pi.displays.isNotEmpty
+      // Jakarta: no bottom toolbar while the floating ball is there.
+      : (_showBar && !_jkHasKeys && gFFI.ffiModel.pi.displays.isNotEmpty
           ? getBottomAppBar()
           : Offstage());
 
@@ -582,7 +598,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                         _showGestureHelp = false;
                       } else {
                         _showBar = !_showBar;
-                        if (_jkHasKeys) jkKeysShown.value = _showBar;
                       }
                     });
                   }),
@@ -640,7 +655,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                                       child: JakartaKeysOverlay(
                                           ffi: gFFI,
                                           peerId: widget.id,
-                                          onSystemKeyboard: openKeyboard),
+                                          onSystemKeyboard: openKeyboard,
+                                          ballItems: _jkBallItems),
                                     ),
                                 ]),
                               );
@@ -773,7 +789,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                     ? null
                     : () {
                         setState(() => _showBar = !_showBar);
-                        if (_jkHasKeys) jkKeysShown.value = _showBar;
                       },
               )),
         ],

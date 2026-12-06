@@ -1000,10 +1000,69 @@ class JkSender {
   }
 }
 
-/// One switch for the on-screen keys and the session toolbar: the edge
-/// switch and the toolbar's collapse button both flip it, and the remote page
-/// shows its bottom toolbar while it is true.
-final jkKeysShown = ValueNotifier<bool>(true);
+/// An action in the floating ball's quick menu, supplied by the remote page.
+class JkBallItem {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool active;
+  const JkBallItem(this.icon, this.label, this.onTap, {this.active = false});
+}
+
+/// The floating ball's quick menu: a grid of actions.
+class JkBallMenu extends StatelessWidget {
+  final List<JkBallItem> items;
+  final double cell;
+  final VoidCallback? onPicked;
+  const JkBallMenu(
+      {Key? key, required this.items, this.cell = 64, this.onPicked})
+      : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xE61E2330),
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Wrap(
+          children: [
+            for (final it in items)
+              SizedBox(
+                width: cell,
+                height: cell,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: () {
+                    onPicked?.call();
+                    it.onTap();
+                  },
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(it.icon,
+                          size: 22,
+                          color:
+                              it.active ? Colors.amberAccent : Colors.white),
+                      const SizedBox(height: 4),
+                      Text(it.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 10,
+                              color: it.active
+                                  ? Colors.amberAccent
+                                  : Colors.white70)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class JakartaKeysOverlay extends StatefulWidget {
   final FFI ffi;
@@ -1012,8 +1071,16 @@ class JakartaKeysOverlay extends StatefulWidget {
   /// Opens the phone's own keyboard for live typing.
   final VoidCallback? onSystemKeyboard;
 
+  /// Session actions for the floating ball's menu (display, super screen,
+  /// more, disconnect...).
+  final List<JkBallItem> Function()? ballItems;
+
   const JakartaKeysOverlay(
-      {Key? key, required this.ffi, required this.peerId, this.onSystemKeyboard})
+      {Key? key,
+      required this.ffi,
+      required this.peerId,
+      this.onSystemKeyboard,
+      this.ballItems})
       : super(key: key);
 
   @override
@@ -1088,9 +1155,6 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     jkPanelOpen.addListener(_onPanelToggle);
     _loadPanel();
     _visible = bind.mainGetLocalOption(key: _visibleKey) != 'N';
-    jkKeysShown.addListener(_onShownChanged);
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => jkKeysShown.value = _visible);
     try {
       final s = bind.mainGetLocalOption(key: _switchKey);
       if (s.isNotEmpty) {
@@ -1107,7 +1171,6 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     jkPanelOpen.removeListener(_onPanelToggle);
-    jkKeysShown.removeListener(_onShownChanged);
     _releaseAll();
     super.dispose();
   }
@@ -1595,7 +1658,17 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
         final insp = _buildInspector(size);
         if (insp != null) children.add(insp);
       }
-      children.add(_buildSwitch(size));
+      final ball = _buildSwitch(size);
+      if (_ballOpen && !_editing) {
+        children.add(Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _ballOpen = false),
+          ),
+        ));
+        children.add(_buildBallMenu(size, _ballRect, _ballAtRight));
+      }
+      children.add(ball);
       return Stack(clipBehavior: Clip.none, children: children);
     });
   }
@@ -2005,7 +2078,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
                     _selected = null;
                   });
                   _setVisible(false);
-                  showToast('按键和工具栏已隐藏，轻点边上的开关可再显示');
+                  showToast('按键已隐藏，轻点悬浮球 →「显示按键」可恢复');
                 }),
                 _toolBtn(Icons.check, '完成', _finishEditing,
                     color: const Color(0xFFFFC56D)),
@@ -2175,8 +2248,9 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     if (panelTop != null && top + _switchSize > panelTop - 4) {
       top = math.max(0.0, panelTop - _switchSize - 8);
     }
-    final on = _visible || _editing;
-    final active = _switchDragging || _editing;
+    final active = _switchDragging || _editing || _ballOpen;
+    _ballRect = Rect.fromLTWH(left, top.toDouble(), _switchSize, _switchSize);
+    _ballAtRight = _switchPos.dx >= 0.5;
     return AnimatedPositioned(
       duration: _switchDragging
           ? Duration.zero
@@ -2193,10 +2267,11 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             return;
           }
           _releaseAll();
-          _setVisible(!_visible);
+          setState(() => _ballOpen = !_ballOpen);
         },
         onLongPress: () {
           HapticFeedback.mediumImpact();
+          _ballOpen = false;
           if (_editing) {
             _finishEditing();
           } else {
@@ -2207,7 +2282,10 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
             });
           }
         },
-        onPanStart: (_) => setState(() => _switchDragging = true),
+        onPanStart: (_) => setState(() {
+          _switchDragging = true;
+          _ballOpen = false;
+        }),
         onPanUpdate: (d) => setState(() {
           _switchPos = Offset(
             (_switchPos.dx.clamp(0.0, 1.0) + d.delta.dx / size.width)
@@ -2232,8 +2310,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
               shape: BoxShape.circle,
               color: _editing
                   ? Colors.amber
-                  : (on ? const Color(0xFF2E6FD0) : Colors.grey.shade700)
-                      .withOpacity(0.85),
+                  : const Color(0xFF2E6FD0).withOpacity(0.85),
               border: Border.all(color: Colors.white70, width: 1.2),
             ),
             child: Align(
@@ -2248,7 +2325,7 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
               child: Icon(
                 _editing
                     ? Icons.check
-                    : (on ? Icons.apps : Icons.apps_outage),
+                    : Icons.apps,
                 size: active ? 22 : 18,
                 color: _editing ? Colors.black : Colors.white,
               ),
@@ -2270,17 +2347,66 @@ class _JakartaKeysOverlayState extends State<JakartaKeysOverlay>
     _setVisible(true);
   }
 
-  /// Shows or hides the keys and the toolbar together.
+  /// Shows or hides the on-screen keys.
   void _setVisible(bool v) {
     if (_visible != v) setState(() => _visible = v);
     bind.mainSetLocalOption(key: _visibleKey, value: v ? 'Y' : 'N');
-    jkKeysShown.value = v;
   }
 
-  void _onShownChanged() {
-    if (!mounted || jkKeysShown.value == _visible) return;
-    _releaseAll();
-    _setVisible(jkKeysShown.value);
+  // ------------------------------------------------------------ ball menu
+
+  bool _ballOpen = false;
+  Rect _ballRect = Rect.zero;
+  bool _ballAtRight = true;
+
+  List<JkBallItem> _ballItemsAll() {
+    final touch = widget.ffi.ffiModel.touchMode;
+    return [
+      if (widget.onSystemKeyboard != null)
+        JkBallItem(Icons.keyboard, '打字', widget.onSystemKeyboard!),
+      JkBallItem(Icons.dashboard_customize_outlined, '快捷键面板',
+          () => jkPanelOpen.value = !jkPanelOpen.value,
+          active: jkPanelOpen.value),
+      JkBallItem(_visible ? Icons.visibility_off_outlined : Icons.visibility,
+          _visible ? '隐藏按键' : '显示按键', () {
+        _releaseAll();
+        _setVisible(!_visible);
+      }),
+      JkBallItem(touch ? Icons.touch_app : Icons.mouse,
+          touch ? '触屏模式' : '触控板模式', _toggleTouchMode),
+      JkBallItem(Icons.edit_outlined, '编辑按键', () {
+        _releaseAll();
+        setState(() {
+          _editing = true;
+          _selected = null;
+        });
+      }),
+      ...?widget.ballItems?.call(),
+    ];
+  }
+
+  Widget _buildBallMenu(Size size, Rect ball, bool atRight) {
+    final items = _ballItemsAll();
+    const cols = 5;
+    const cell = 64.0;
+    final rows = (items.length / cols).ceil();
+    final w = cell * math.min(cols, items.length) + 16;
+    final h = cell * rows + 16;
+    double left = atRight ? ball.left - w - 8 : ball.right + 8;
+    left = left.clamp(4.0, math.max(4.0, size.width - w - 4));
+    final top = (ball.center.dy - h / 2)
+        .clamp(4.0, math.max(4.0, size.height - h - 4))
+        .toDouble();
+    return Positioned(
+      left: left,
+      top: top,
+      width: w,
+      height: h,
+      child: JkBallMenu(
+          items: items,
+          cell: cell,
+          onPicked: () => setState(() => _ballOpen = false)),
+    );
   }
 
   void _addKey({bool float = true}) {
