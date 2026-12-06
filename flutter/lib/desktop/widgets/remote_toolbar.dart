@@ -23,6 +23,7 @@ import '../../common.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
+import '../../common/jk_super_screen.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
@@ -1526,6 +1527,37 @@ class _DisplayMenuState extends State<_DisplayMenu> {
     });
   }
 
+  // Jakarta super screen: the computer shows its desktop on a screen shaped
+  // like this computer's screen (a virtual screen when it can make one).
+  List<Widget> _jkSuperScreenItems(BuildContext context) {
+    return [
+      MenuButton(
+        ffi: ffi,
+        onPressed: () async {
+          final view = View.of(context);
+          final dpr = view.display.devicePixelRatio;
+          final size = view.display.size / (dpr > 0 ? dpr : 1);
+          showToast(await jkFitScreenTo(
+              ffi, size.width.round(), size.height.round(),
+              what: '本机屏幕'));
+        },
+        child: const Text('超级屏（适配本机屏幕）'),
+      ),
+      if (jkMadeScreen(ffi))
+        MenuButton(
+          ffi: ffi,
+          onPressed: () async => showToast(await jkCloseMadeScreen(ffi)),
+          child: const Text('关闭超级屏'),
+        ),
+      MenuButton(
+        ffi: ffi,
+        onPressed: () async => showToast(await jkRestoreResolution(ffi)),
+        child: const Text('恢复电脑原分辨率'),
+      ),
+      Divider(),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -1543,6 +1575,10 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             ffi: widget.ffi,
             screenAdjustor: _screenAdjustor,
           ),
+        if (ffi.connType == ConnType.defaultConn &&
+            ffiModel.keyboard &&
+            !ffiModel.isPeerAndroid)
+          ..._jkSuperScreenItems(context),
         if (showVirtualDisplayMenu(ffi) && ffi.connType == ConnType.defaultConn)
           _SubmenuButton(
             ffi: widget.ffi,

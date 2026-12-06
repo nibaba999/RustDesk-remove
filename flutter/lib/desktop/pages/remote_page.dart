@@ -1,3 +1,5 @@
+import '../../mobile/widgets/jakarta_quality.dart';
+import '../../common/jk_super_screen.dart';
 import 'dart:async';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -380,6 +382,8 @@ class _RemotePageState extends State<RemotePage>
     if (closeSession) {
       clearWaylandKeyboardPromptSuppressedForConnection(sessionId.toString());
     }
+    // The computer also removes it when the last connection closes.
+    jkForgetMadeScreen(_ffi, plugOut: closeSession);
     await _ffi.close(closeSession: closeSession);
     _timer?.cancel();
     _ffi.dialogManager.dismissAll();
@@ -669,8 +673,9 @@ class _RemotePageState extends State<RemotePage>
       Positioned(
         top: 10,
         right: 10,
+        // Jakarta: compact quality badge (tap for details).
         child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+            JkQualityBadge(ffi: _ffi), null, null),
       ),
     );
     return Stack(
