@@ -27,6 +27,7 @@ import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/jakarta_keys.dart';
 import '../../common/jk_super_screen.dart';
+import '../../common/jk_relay.dart';
 import '../widgets/jakarta_quality.dart';
 
 final initText = '1' * 1024;
@@ -464,6 +465,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         else
           JkBallItem(Icons.fit_screen, '超级屏',
               () async => showToast(await jkFitPhoneScreen(gFFI))),
+        JkBallItem(Icons.alt_route, '线路', () async {
+          final line = await jkPickLine(context, widget.id);
+          if (line != null) {
+            await JkRelayManager.instance.switchLine(gFFI, line);
+          }
+        }),
         JkBallItem(Icons.tv, '显示', () {
           setState(() => _showEdit = false);
           showOptions(context, widget.id, gFFI.dialogManager);

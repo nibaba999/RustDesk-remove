@@ -24,6 +24,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/jk_super_screen.dart';
+import '../../common/jk_relay.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
@@ -1553,6 +1554,14 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         ffi: ffi,
         onPressed: () async => showToast(await jkRestoreResolution(ffi)),
         child: const Text('恢复电脑原分辨率'),
+      ),
+      MenuButton(
+        ffi: ffi,
+        onPressed: () async {
+          final line = await jkPickLine(context, ffi.id);
+          if (line != null) await JkRelayManager.instance.switchLine(ffi, line);
+        },
+        child: const Text('切换线路（直连 / 中继）'),
       ),
       Divider(),
     ];

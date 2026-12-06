@@ -2591,7 +2591,7 @@ connect(BuildContext context, String id,
   if (id == '') return;
   if (!isWeb) {
     // Jakarta: pick the relay for this connection (auto / manual).
-    await JkRelayManager.instance.prepare();
+    await JkRelayManager.instance.prepare(id);
   }
   if (!isDesktop || desktopType == DesktopType.main) {
     try {

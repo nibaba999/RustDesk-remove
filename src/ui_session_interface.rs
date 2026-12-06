@@ -1305,6 +1305,15 @@ impl<T: InvokeUiSession> Session<T> {
         // override only if true
         if true == force_relay {
             self.lc.write().unwrap().force_relay = true;
+        } else if Config::get_option("jk-line-switch") == "Y" {
+            // Jakarta: the user switched line in the app; relay-only may be
+            // turned off again.
+            let mut lc = self.lc.write().unwrap();
+            let peer_force = hbb_common::config::option2bool(
+                "force-always-relay",
+                &lc.get_option("force-always-relay"),
+            );
+            lc.force_relay = peer_force || Config::get_option("jk-force-relay") == "Y";
         }
         self.lc.write().unwrap().peer_info = None;
         self.reconnect_count.fetch_add(1, Ordering::SeqCst);

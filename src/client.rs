@@ -207,6 +207,7 @@ impl Client {
         (i32, String),
     )> {
         debug_assert!(peer == interface.get_id());
+        crate::jk_trace_reset(peer);
         interface.update_direct(None);
         interface.update_received(false);
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
@@ -223,8 +224,10 @@ impl Client {
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
-                    if !interface.is_force_relay() && (direct_failures == 0) != direct {
-                        let n = if direct { 0 } else { 1 };
+                    // Jakarta: a failed direct attempt is not remembered, so the
+                    // next connection tries direct again with the full time.
+                    if !interface.is_force_relay() && direct && direct_failures != 0 {
+                        let n = 0;
                         log::info!("direct_failures updated to {}", n);
                         interface.get_lch().write().unwrap().set_direct_failure(n);
                     }
@@ -508,6 +511,16 @@ impl Client {
                         } else {
                             peer_nat_type = ph.nat_type();
                             is_local = ph.is_local();
+                            crate::jk_trace(
+                                &peer,
+                                &format!(
+                                    "对方网络：{}{}；本机：{}{}",
+                                    if ph.is_local() { "同一局域网".to_owned() } else { format!("{:?}", ph.nat_type()) },
+                                    if ph.socket_addr_v6.is_empty() { "" } else { "，有 IPv6" },
+                                    format!("{:?}", NatType::from_i32(my_nat_type).unwrap_or(NatType::UNKNOWN_NAT)),
+                                    if ipv6.0.is_some() { "，有 IPv6" } else { "" },
+                                ),
+                            );
                             signed_id_pk = ph.pk.into();
                             relay_server = ph.relay_server;
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
@@ -551,6 +564,45 @@ impl Client {
                             }
                         }
                         signed_id_pk = rr.pk().into();
+                        // Jakarta: the computer asked for a relay (the ID
+                        // server's). Use the relay picked on this side if
+                        // there is one; the ID server's is the fallback.
+                        let offered = crate::jk_split_relay(&rr.relay_server).0;
+                        crate::jk_trace(&peer, &format!("对方要求走中继 {}", offered));
+                        let mut jk_conn = None;
+                        {
+                            for cand in crate::jk_relay_candidates() {
+                                let addr = crate::jk_split_relay(&cand).0;
+                                if addr == offered {
+                                    break;
+                                }
+                                match Self::request_relay(
+                                    &peer,
+                                    cand.clone(),
+                                    &rendezvous_server,
+                                    !signed_id_pk.is_empty(),
+                                    &key,
+                                    &token,
+                                    conn_type,
+                                )
+                                .await
+                                {
+                                    Ok(c) => {
+                                        crate::jk_trace(&peer, &format!("中继 {} 成功", addr));
+                                        Config::set_option("jk-relay-used".to_owned(), addr);
+                                        jk_conn = Some(c);
+                                        break;
+                                    }
+                                    Err(e) => {
+                                        crate::jk_trace(&peer, &format!("中继 {} 失败：{}", addr, e));
+                                    }
+                                }
+                            }
+                        }
+                        let (conn, kcp, typ) = if let Some(c) = jk_conn {
+                            (Ok(c), None, "Relay")
+                        } else {
+                        Config::set_option("jk-relay-used".to_owned(), offered.clone());
                         let fut = Self::create_relay(
                             &peer,
                             rr.uuid,
@@ -567,10 +619,11 @@ impl Client {
                             .boxed(),
                         );
                         // Run all connection attempts concurrently, return the first successful one
-                        let (conn, kcp, typ) = match select_ok(connect_futures).await {
+                        match select_ok(connect_futures).await {
                             Ok(conn) => (Ok(conn.0 .0), conn.0 .1, conn.0 .2),
 
                             Err(e) => (Err(e), None, ""),
+                        }
                         };
                         let mut conn = conn?;
                         feedback = rr.feedback;
@@ -657,7 +710,9 @@ impl Client {
         Option<KcpStream>,
         &'static str,
     )> {
-        let direct_failures = interface.get_lch().read().unwrap().direct_failures;
+        // Jakarta: earlier failures do not shorten the direct attempt.
+        let direct_failures = 0;
+        let _ = interface.get_lch().read().unwrap().direct_failures;
         let mut connect_timeout = 0;
         const MIN: u64 = 1000;
         if is_local || peer_nat_type == NatType::SYMMETRIC {
@@ -689,9 +744,16 @@ impl Client {
                 connect_timeout = MIN;
             }
         }
+        // Jakarta: IPv6 needs no NAT traversal and is often the only direct
+        // path between a phone on a mobile network and a home computer.
+        if udp_socket_v6.is_some() && connect_timeout < 3000 {
+            connect_timeout = 3000;
+        }
         log::info!("peer address: {}, timeout: {}", peer, connect_timeout);
         let start = std::time::Instant::now();
 
+        let has_udp = udp_socket_nat.is_some();
+        let has_v6 = udp_socket_v6.is_some();
         let mut connect_futures = Vec::new();
         let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
         connect_futures.push(
@@ -714,17 +776,32 @@ impl Client {
         };
 
         let mut direct = !conn.is_err();
+        if interface.is_force_relay() {
+            crate::jk_trace(peer_id, "设置为只走中继，跳过直连");
+        } else if conn.is_ok() {
+            crate::jk_trace(peer_id, &format!("直连成功（{}，{}ms）", typ, start.elapsed().as_millis()));
+        } else {
+            crate::jk_trace(
+                peer_id,
+                &format!(
+                    "直连失败（{}ms，试了 TCP{}{}）",
+                    start.elapsed().as_millis(),
+                    if has_udp { "、UDP" } else { "" },
+                    if has_v6 { "、IPv6" } else { "" }
+                ),
+            );
+        }
         if interface.is_force_relay() || conn.is_err() {
             // Jakarta: the controlling side may pick the relay ("jk-relay",
             // set by the app's relay chooser). The controlled side joins
             // whichever relay this request names. Fall back to the relay the
             // rendezvous server offered if ours fails.
-            let mut relays = Vec::new();
-            let preferred = Config::get_option("jk-relay");
-            if !preferred.is_empty() {
-                relays.push(preferred);
-            }
-            if !relay_server.is_empty() && !relays.iter().any(|x| x.as_str() == relay_server) {
+            let mut relays = crate::jk_relay_candidates();
+            if !relay_server.is_empty()
+                && !relays
+                    .iter()
+                    .any(|x| crate::jk_split_relay(x).0 == crate::jk_split_relay(relay_server).0)
+            {
                 relays.push(relay_server.to_owned());
             }
             if !relays.is_empty() {
@@ -741,11 +818,16 @@ impl Client {
                         conn_type,
                     )
                     .await;
+                    let addr = crate::jk_split_relay(&r).0;
                     if last.is_ok() {
-                        Config::set_option("jk-relay-used".to_owned(), r);
+                        crate::jk_trace(peer_id, &format!("中继 {} 成功", addr));
+                        Config::set_option("jk-relay-used".to_owned(), addr);
                         break;
                     }
-                    log::warn!("Jakarta: relay {} failed: {:?}", r, last.as_ref().err());
+                    crate::jk_trace(
+                        peer_id,
+                        &format!("中继 {} 失败：{}", addr, last.as_ref().err().map(|e| e.to_string()).unwrap_or_default()),
+                    );
                 }
                 conn = last;
                 if let Err(e) = conn {
@@ -930,6 +1012,7 @@ impl Client {
         conn_type: ConnType,
         ipv4: bool,
     ) -> ResultType<Stream> {
+        let (relay_server, relay_key) = crate::jk_split_relay(&relay_server);
         let mut conn = connect_tcp(
             ipv4_to_ipv6(check_port(relay_server, RELAY_PORT), ipv4),
             CONNECT_TIMEOUT,
@@ -938,7 +1021,7 @@ impl Client {
         .with_context(|| "Failed to connect to relay server")?;
         let mut msg_out = RendezvousMessage::new();
         msg_out.set_request_relay(RequestRelay {
-            licence_key: key.to_owned(),
+            licence_key: relay_key.unwrap_or_else(|| key.to_owned()),
             id: peer.to_owned(),
             uuid,
             conn_type: conn_type.into(),
@@ -1881,6 +1964,7 @@ impl LoginConfigHandler {
         self.clear_restarting_remote_device();
         self.force_relay =
             config::option2bool("force-always-relay", &self.get_option("force-always-relay"))
+                || Config::get_option("jk-force-relay") == "Y"
                 || force_relay
                 || use_ws()
                 || Config::is_proxy();

@@ -1109,15 +1109,57 @@ pub fn get_ipv6_punch_enabled() -> bool {
 }
 
 pub fn get_local_option(key: &str) -> String {
-    let v = LocalConfig::get_option(key);
-    if key == keys::OPTION_ENABLE_UDP_PUNCH || key == keys::OPTION_ENABLE_IPV6_PUNCH {
-        if v.is_empty() {
-            if !is_public(&Config::get_rendezvous_server()) {
-                return "N".to_owned();
-            }
+    // Jakarta: UDP and IPv6 hole punching stay on by default with our own
+    // servers too (stock RustDesk turns them off for self-hosted servers,
+    // which leaves phones on mobile networks relay-only).
+    LocalConfig::get_option(key)
+}
+
+/// Jakarta: a relay address may carry that relay's own key, so both sides
+/// can log in to a relay whose key differs from the ID server's:
+/// "host:port#k=KEY". Returns (address, key).
+pub fn jk_split_relay(s: &str) -> (String, Option<String>) {
+    match s.find("#k=") {
+        Some(i) => {
+            let k = s[i + 3..].trim().to_owned();
+            (s[..i].trim().to_owned(), if k.is_empty() { None } else { Some(k) })
         }
+        None => (s.trim().to_owned(), None),
     }
-    v
+}
+
+/// Jakarta: relays the controlling side picked for the next connection, in
+/// order of preference ("jk-relay", ';'-separated).
+pub fn jk_relay_candidates() -> Vec<String> {
+    Config::get_option("jk-relay")
+        .split(';')
+        .map(|x| x.trim().to_owned())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+lazy_static::lazy_static! {
+    static ref JK_TRACE: std::sync::Mutex<HashMap<String, Vec<String>>> = Default::default();
+}
+
+/// Jakarta: what happened while connecting to [peer] (direct attempts,
+/// relays tried), shown in the app's connection details ("jk-trace-<id>").
+pub fn jk_trace(peer: &str, msg: &str) {
+    log::info!("Jakarta trace {}: {}", peer, msg);
+    let joined = {
+        let mut m = JK_TRACE.lock().unwrap();
+        let v = m.entry(peer.to_owned()).or_default();
+        v.push(msg.to_owned());
+        if v.len() > 12 {
+            v.remove(0);
+        }
+        v.join("\n")
+    };
+    Config::set_option(format!("jk-trace-{}", peer), joined);
+}
+
+pub fn jk_trace_reset(peer: &str) {
+    JK_TRACE.lock().unwrap().remove(peer);
 }
 
 pub fn get_audit_server(api: String, custom: String, typ: String) -> String {

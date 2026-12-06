@@ -18,10 +18,31 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../models/model.dart';
 import '../models/platform_model.dart';
 
 const kJkRelayPort = 21117;
+
+/// The built-in ID server's public key (also in libs/hbb_common config.rs).
+/// A relay without its own key is logged in to with this.
+const kJkDefaultKey = 'Oozfe3lNU3bSETwvwruxSqQVs5jjzE50ZlKRZcNjx+4=';
+
+/// Result of logging in to a relay with its key.
+class JkVerify {
+  /// 'ok', 'key' (refused: wrong key / not a RustDesk relay), 'down'.
+  final String state;
+  final int? ms;
+  final DateTime at;
+  JkVerify(this.state, [this.ms]) : at = DateTime.now();
+  bool get ok => state == 'ok';
+  String get label => state == 'ok'
+      ? '可用（$ms ms）'
+      : state == 'key'
+          ? '密钥不对，或不是 RustDesk 中继'
+          : '连不上';
+}
 
 class JkRelay {
   String id;
@@ -29,6 +50,7 @@ class JkRelay {
   String host;
   int port;
   String region; // 'cn' or 'intl'
+  String key; // the relay's own key; '' = the ID server's
   bool builtin;
   bool enabled;
 
@@ -38,11 +60,16 @@ class JkRelay {
     required this.host,
     this.port = kJkRelayPort,
     this.region = 'intl',
+    this.key = '',
     this.builtin = false,
     this.enabled = true,
   });
 
   String get addr => '$host:$port';
+
+  /// What the app hands to the connection: "host:port#k=KEY" when the relay
+  /// has its own key (both sides then log in to it with that key).
+  String get spec => key.isEmpty ? addr : '$addr#k=$key';
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -50,6 +77,7 @@ class JkRelay {
         'host': host,
         'port': port,
         'region': region,
+        if (key.isNotEmpty) 'key': key,
         'enabled': enabled,
       };
 
@@ -59,6 +87,7 @@ class JkRelay {
         host: m['host'] ?? '',
         port: (m['port'] as num?)?.toInt() ?? kJkRelayPort,
         region: m['region'] == 'cn' ? 'cn' : 'intl',
+        key: (m['key'] ?? '').toString().trim(),
         enabled: m['enabled'] != false,
       );
 }
@@ -96,7 +125,11 @@ class JkRelayManager extends ChangeNotifier {
 
   final List<JkRelay> relays = [];
   final Map<String, JkProbe> probes = {};
+  final Map<String, JkVerify> verifies = {};
   String mode = 'auto';
+  /// 'direct' = try a direct connection first (default); 'relay' = always
+  /// go through a relay.
+  String strategy = 'direct';
   String manualId = 'default';
   String? myRegion; // phone's network region, 'cn' / 'intl'
   JkRelay? best;
@@ -129,6 +162,169 @@ class JkRelayManager extends ChangeNotifier {
     mode = ['auto', 'manual', 'server'].contains(m) ? m : 'auto';
     final id = bind.mainGetLocalOption(key: _kManual);
     if (id.isNotEmpty) manualId = id;
+    strategy =
+        bind.mainGetLocalOption(key: _kStrategy) == 'relay' ? 'relay' : 'direct';
+  }
+
+  static const _kStrategy = 'jk-relay-strategy';
+
+  Future<void> setStrategy(String v) async {
+    strategy = v == 'relay' ? 'relay' : 'direct';
+    await bind.mainSetLocalOption(key: _kStrategy, value: strategy);
+    await apply();
+    notifyListeners();
+  }
+
+  // ------------------------------------------------- per device line
+
+  /// '' (follow the defaults), 'direct', 'relay' (any relay, no direct
+  /// attempt) or 'r:<relay id>' (that relay, no direct attempt).
+  static String lineOf(String peerId) =>
+      peerId.isEmpty ? '' : bind.mainGetLocalOption(key: 'jk-line-$peerId');
+
+  static Future<void> setLine(String peerId, String line) =>
+      bind.mainSetLocalOption(key: 'jk-line-$peerId', value: line);
+
+  String lineLabel(String line) {
+    if (line == 'direct') return '直连优先';
+    if (line == 'relay') return '只走中继';
+    if (line.startsWith('r:')) {
+      return '指定中继：${byId(line.substring(2))?.name ?? '已删除'}';
+    }
+    return '跟随默认（${strategy == 'relay' ? '只走中继' : '直连优先'}）';
+  }
+
+  // ------------------------------------------------- verify (login with key)
+
+  /// Logs in to the relay with its key, as a real connection would. A
+  /// RustDesk relay keeps the connection open (waiting for the other side)
+  /// when the key is right and closes it at once when it is wrong.
+  static Future<JkVerify> verifyRelay(JkRelay r) async {
+    var key = r.key;
+    if (key.isEmpty) key = bind.mainGetOptionSync(key: 'key');
+    if (key.isEmpty) key = kJkDefaultKey;
+    final sw = Stopwatch()..start();
+    Socket s;
+    try {
+      s = await Socket.connect(r.host, r.port,
+          timeout: const Duration(milliseconds: 2500));
+    } catch (_) {
+      return JkVerify('down');
+    }
+    final ms = max(1, sw.elapsedMilliseconds);
+    final closed = Completer<void>();
+    s.listen((_) {}, onDone: () {
+      if (!closed.isCompleted) closed.complete();
+    }, onError: (_) {
+      if (!closed.isCompleted) closed.complete();
+    }, cancelOnError: true);
+    try {
+      s.add(_relayLogin(key));
+      await s.flush();
+    } catch (_) {
+      s.destroy();
+      return JkVerify('key', ms);
+    }
+    var refused = false;
+    try {
+      await closed.future.timeout(const Duration(milliseconds: 2000));
+      refused = true;
+    } catch (_) {}
+    s.destroy();
+    return refused ? JkVerify('key', ms) : JkVerify('ok', ms);
+  }
+
+  static List<int> _varint(int v) {
+    final out = <int>[];
+    while (v >= 0x80) {
+      out.add((v & 0x7f) | 0x80);
+      v >>= 7;
+    }
+    out.add(v);
+    return out;
+  }
+
+  static List<int> _pbStr(int field, String v) {
+    final b = utf8.encode(v);
+    return [..._varint((field << 3) | 2), ..._varint(b.length), ...b];
+  }
+
+  /// RendezvousMessage{request_relay: RequestRelay{uuid, licence_key}} in
+  /// RustDesk's length-prefixed framing.
+  static List<int> _relayLogin(String key) {
+    final rnd = Random();
+    final uuid = List.generate(32, (_) => rnd.nextInt(16).toRadixString(16))
+        .join();
+    final rr = [..._pbStr(2, 'jk-verify-$uuid'), ..._pbStr(6, key)];
+    final msg = [..._varint((18 << 3) | 2), ..._varint(rr.length), ...rr];
+    final n = msg.length;
+    final List<int> head;
+    if (n <= 0x3F) {
+      head = [n << 2];
+    } else if (n <= 0x3FFF) {
+      final v = (n << 2) | 1;
+      head = [v & 0xff, (v >> 8) & 0xff];
+    } else {
+      final v = (n << 2) | 2;
+      head = [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
+    }
+    return [...head, ...msg];
+  }
+
+  Future<JkVerify> verify(JkRelay r) async {
+    final v = await verifyRelay(r);
+    verifies[r.id] = v;
+    _pickBest();
+    notifyListeners();
+    return v;
+  }
+
+  // ------------------------------------------------- share codes
+
+  static const _kSharePrefix = 'JKR1:';
+
+  /// The user's own relays (with keys) as one line to paste elsewhere.
+  String exportCode() {
+    final list = relays
+        .where((r) => !r.builtin)
+        .map((r) => {
+              'name': r.name,
+              'host': r.host,
+              'port': r.port,
+              'region': r.region,
+              if (r.key.isNotEmpty) 'key': r.key,
+            })
+        .toList();
+    return _kSharePrefix + base64Url.encode(utf8.encode(jsonEncode(list)));
+  }
+
+  /// Adds the relays in a share code; returns how many were new.
+  Future<int> importCode(String code) async {
+    load();
+    code = code.trim();
+    final i = code.indexOf(_kSharePrefix);
+    if (i < 0) throw const FormatException('不是中继分享码');
+    var body = code.substring(i + _kSharePrefix.length).trim();
+    body = body.split(RegExp(r'\s')).first;
+    final list = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(body))))
+        as List;
+    var added = 0;
+    for (final m in list) {
+      final r = JkRelay.fromJson(Map<String, dynamic>.from(m));
+      if (r.host.isEmpty) continue;
+      final same = relays.indexWhere((x) => x.addr == r.addr);
+      if (same >= 0) {
+        if (!relays[same].builtin && r.key.isNotEmpty) relays[same].key = r.key;
+        continue;
+      }
+      r.id = 'c${DateTime.now().microsecondsSinceEpoch}$added';
+      relays.add(r);
+      added++;
+    }
+    await _save();
+    notifyListeners();
+    unawaited(probeAll());
+    return added;
   }
 
   Future<void> _save() async {
@@ -194,6 +390,8 @@ class JkRelayManager extends ChangeNotifier {
 
   /// Lower is better. Unreachable relays get no score.
   double? score(JkRelay r) {
+    final v = verifies[r.id];
+    if (v != null && !v.ok) return null;
     final p = probes[r.id];
     if (p == null || !p.ok) return null;
     var s = p.ms! + p.jitter * 0.5 + p.loss * 400;
@@ -230,10 +428,12 @@ class JkRelayManager extends ChangeNotifier {
       final results = await Future.wait([
         _detectRegion(),
         ...list.map((r) => _probe(r.host, r.port)),
+        ...list.map((r) => verifyRelay(r)),
       ]);
       myRegion = results[0] as String?;
       for (var i = 0; i < list.length; i++) {
         probes[list[i].id] = results[i + 1] as JkProbe;
+        verifies[list[i].id] = results[i + 1 + list.length] as JkVerify;
       }
       probedAt = DateTime.now();
       _pickBest();
@@ -328,14 +528,66 @@ class JkRelayManager extends ChangeNotifier {
     }
   }
 
-  Future<void> apply() async {
-    await bind.mainSetOption(key: 'jk-relay', value: target?.addr ?? '');
+  /// Usable relays, best first.
+  List<JkRelay> ranked() {
+    final list = relays.where((r) => r.enabled && score(r) != null).toList();
+    list.sort((a, b) => score(a)!.compareTo(score(b)!));
+    return list;
+  }
+
+  /// Hands the connection its relays (in order, with keys) and whether to
+  /// skip the direct attempt, for [peerId]'s line or the defaults.
+  Future<void> apply([String peerId = '']) async {
+    final line = lineOf(peerId);
+    var force = strategy == 'relay';
+    List<JkRelay> cands;
+    if (line.startsWith('r:')) {
+      final r = byId(line.substring(2));
+      cands = r == null ? [] : [r];
+      force = true;
+    } else {
+      if (line == 'direct') force = false;
+      if (line == 'relay') force = true;
+      switch (mode) {
+        case 'manual':
+          final r = byId(manualId);
+          cands = r == null ? [] : [r];
+          break;
+        case 'auto':
+          cands = ranked().take(3).toList();
+          if (cands.isEmpty && best != null) cands = [best!];
+          break;
+        default:
+          cands = [];
+      }
+    }
+    await bind.mainSetOption(
+        key: 'jk-relay', value: cands.map((r) => r.spec).join(';'));
+    await bind.mainSetOption(key: 'jk-force-relay', value: force ? 'Y' : '');
+  }
+
+  /// Switches a running session to [line] and reconnects.
+  Future<void> switchLine(FFI ffi, String line) async {
+    final id = ffi.id;
+    await setLine(id, line);
+    load();
+    if (line == 'relay' || line.startsWith('r:') || mode == 'auto') {
+      try {
+        await probeAll().timeout(const Duration(milliseconds: 2500));
+      } catch (_) {}
+    }
+    await apply(id);
+    final force = bind.mainGetOptionSync(key: 'jk-force-relay') == 'Y';
+    await bind.mainSetOption(key: 'jk-line-switch', value: 'Y');
+    ffi.ffiModel.reconnect(ffi.dialogManager, ffi.sessionId, force);
+    Future.delayed(const Duration(seconds: 5),
+        () => bind.mainSetOption(key: 'jk-line-switch', value: ''));
   }
 
   /// Called right before a connection starts.
-  Future<void> prepare() async {
+  Future<void> prepare([String peerId = '']) async {
     load();
-    if (mode == 'auto') {
+    if (mode == 'auto' || lineOf(peerId).isNotEmpty) {
       final age = probedAt == null
           ? null
           : DateTime.now().difference(probedAt!);
@@ -345,7 +597,7 @@ class JkRelayManager extends ChangeNotifier {
         } catch (_) {}
       }
     }
-    await apply();
+    await apply(peerId);
   }
 
   String get lastUsed => bind.mainGetOptionSync(key: 'jk-relay-used');
@@ -400,6 +652,10 @@ class _JkRelayPageState extends State<JkRelayPage> {
     }
     if (!p.ok) {
       return const Text('连不上', style: TextStyle(color: Colors.red));
+    }
+    final v = m.verifies[r.id];
+    if (v != null && !v.ok) {
+      return Text(v.label, style: const TextStyle(color: Colors.red));
     }
     final ms = p.ms!;
     final c = ms < 80
@@ -460,6 +716,7 @@ class _JkRelayPageState extends State<JkRelayPage> {
             ? ''
             : (r.port == kJkRelayPort ? r.host : '${r.host}:${r.port}'));
     var region = r?.region ?? (m.myRegion ?? 'cn');
+    final key = TextEditingController(text: r?.key ?? '');
     String? err;
     final saved = await showDialog<bool>(
       context: context,
@@ -478,6 +735,13 @@ class _JkRelayPageState extends State<JkRelayPage> {
                     labelText: '地址',
                     hintText: 'IP 或域名，端口默认 21117',
                     errorText: err)),
+            TextField(
+                controller: key,
+                decoration: const InputDecoration(
+                    labelText: '密钥（Key）',
+                    hintText: '中继设了 -k 密钥就填；和 ID 服务器同一密钥可留空',
+                    helperText: '就是以往在 RustDesk「ID/中继服务器」里填的 Key',
+                    helperMaxLines: 2)),
             const SizedBox(height: 12),
             Row(children: [
               const Text('所在地区'),
@@ -521,8 +785,15 @@ class _JkRelayPageState extends State<JkRelayPage> {
       host: parsed.$1,
       port: parsed.$2,
       region: region,
+      key: key.text.trim(),
       enabled: r?.enabled ?? true,
     ));
+    final saved2 = m.relays.lastWhere((x) => x.host == parsed.$1 && x.port == parsed.$2);
+    final v = await m.verify(saved2);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${saved2.name}：${v.label}')));
+    }
   }
 
   static (String, int)? _parseHost(String s) {
@@ -545,6 +816,10 @@ class _JkRelayPageState extends State<JkRelayPage> {
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.verified_outlined),
+              title: const Text('验证（用密钥登录一次）'),
+              onTap: () => Navigator.pop(ctx, 'verify')),
           ListTile(
               leading: const Icon(Icons.push_pin_outlined),
               title: const Text('固定使用这个服务器'),
@@ -569,6 +844,13 @@ class _JkRelayPageState extends State<JkRelayPage> {
       ),
     );
     switch (a) {
+      case 'verify':
+        final v = await m.verify(r);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('${r.name}：${v.label}')));
+        }
+        break;
       case 'pin':
         await m.setManual(r.id);
         break;
@@ -597,6 +879,15 @@ class _JkRelayPageState extends State<JkRelayPage> {
             onPressed: () => Navigator.push(context,
                 MaterialPageRoute(builder: (_) => const JkRelayHelpPage())),
           ),
+          PopupMenuButton<String>(
+            tooltip: '分享 / 导入',
+            icon: const Icon(Icons.share_outlined),
+            onSelected: (v) => v == 'export' ? _export() : _import(),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'export', child: Text('复制分享码（含密钥）')),
+              PopupMenuItem(value: 'import', child: Text('从剪贴板导入分享码')),
+            ],
+          ),
           IconButton(
             tooltip: '重新测速',
             icon: m.probing
@@ -617,6 +908,29 @@ class _JkRelayPageState extends State<JkRelayPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
         children: [
+          Text('连接方式', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 6),
+          Row(children: [
+            for (final (v, label) in const [
+              ('direct', '直连优先'),
+              ('relay', '只走中继')
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: m.strategy == v
+                      ? FilledButton(
+                          onPressed: () => m.setStrategy(v),
+                          child: Text(label))
+                      : OutlinedButton(
+                          onPressed: () => m.setStrategy(v),
+                          child: Text(label)),
+                ),
+              ),
+          ]),
+          const SizedBox(height: 12),
+          Text('走中继时用哪台', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 6),
           _modeButtons(),
           const SizedBox(height: 10),
           Card(
@@ -666,7 +980,10 @@ class _JkRelayPageState extends State<JkRelayPage> {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(r.builtin ? '内置' : r.addr,
+                    Text(
+                        '${r.builtin ? '内置' : r.addr}'
+                        '${r.key.isEmpty ? '' : '  · 有独立密钥'}'
+                        '${m.verifies[r.id]?.ok == true ? '  · 已验证' : ''}',
                         style: theme.textTheme.bodySmall),
                     _latency(r),
                   ],
@@ -683,16 +1000,40 @@ class _JkRelayPageState extends State<JkRelayPage> {
           const SizedBox(height: 12),
           Text(
             '说明\n'
-            '• 能直连时不经过中继；只有直连失败才走中继。\n'
-            '• 自动选择：连接前测各服务器的延迟、抖动和丢包，优先用和手机同一地区（国内/海外）的服务器，再选最快的。\n'
-            '• 选中的中继连不上时，会自动退回服务器分配的中继。\n'
-            '• 自己的中继服务器：运行 RustDesk 的 hbbr（开放 TCP 21117），'
-            '密钥要和 ID 服务器一致，或者不设密钥。',
+            '• 直连优先：先试直连（含 IPv6），不通再走中继；只走中继：跳过直连。\n'
+            '• 自动选择：测各服务器的延迟、丢包并用密钥验证，优先同一地区（国内/海外），按顺序最多试 3 台。\n'
+            '• 手动指定：严格用选中的那台，连不上才退回服务器分配的中继。\n'
+            '• 自己的中继（hbbr，开放 TCP 21117）：设了 -k 密钥就把密钥填上，被控端会用同一个密钥登录（被控端需也是 Jakarta Desk）。\n'
+            '• 每台电脑可以单独设线路：设备列表长按 →「连接线路」；远程中可随时「切换线路」。\n'
+            '• 分享码包含密钥，只发给信任的人。',
             style: theme.textTheme.bodySmall,
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _export() async {
+    final code = m.exportCode();
+    await Clipboard.setData(ClipboardData(text: code));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('分享码已复制（含密钥），发给要用的人，对方在这里「导入」')));
+    }
+  }
+
+  Future<void> _import() async {
+    final data = await Clipboard.getData('text/plain');
+    String msg;
+    try {
+      final n = await m.importCode(data?.text ?? '');
+      msg = n > 0 ? '已导入 $n 个中继服务器，正在验证…' : '没有新的服务器（已存在的已更新密钥）';
+    } catch (e) {
+      msg = '剪贴板里没有有效的中继分享码';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
   }
 
   Widget _chip(String t) => Container(
@@ -735,7 +1076,7 @@ class JkRelayHelpPage extends StatelessWidget {
     (
       '三、数据填写说明',
       [
-        '需要的数据：服务器公网 IP（脚本最后会打印，或在云控制台“公网 IP”处查看，不要用内网 IP）、端口（默认 21117）、服务器所在地区。密钥不用填，脚本和 App 已内置。',
+        '需要的数据：服务器公网 IP（脚本最后会打印，或在云控制台“公网 IP”处查看，不要用内网 IP）、端口（默认 21117）、服务器所在地区、密钥。用一键脚本装的不用填密钥；自己用 -k 设了密钥的，把密钥填上（就是以往 RustDesk 里填的 Key），保存后会自动验证。',
         '名称：自己起，如“上海”。',
         '地址：端口是 21117 只填 IP 或域名，如 123.45.67.89；其他端口写成 IP:端口，如 123.45.67.89:31117。不要加 http://，不要有空格。',
         '所在地区：按服务器位置选，中国大陆选“国内”，其他选“海外”。',
@@ -770,3 +1111,68 @@ class JkRelayHelpPage extends StatelessWidget {
     );
   }
 }
+
+/// Picks the line (direct / relay / a given relay) for [peerId]. Returns the
+/// new line, or null if cancelled.
+Future<String?> jkPickLine(BuildContext context, String peerId) async {
+  final m = JkRelayManager.instance;
+  m.load();
+  unawaited(m.probeAll());
+  final cur = JkRelayManager.lineOf(peerId);
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    builder: (ctx) => AnimatedBuilder(
+      animation: m,
+      builder: (ctx, _) {
+        Widget tile(String line, IconData icon, String title, String? sub) {
+          final on = cur == line;
+          return ListTile(
+            dense: true,
+            leading: Icon(icon, color: on ? Colors.blue : null),
+            title: Text(title,
+                style: TextStyle(fontWeight: on ? FontWeight.bold : null)),
+            subtitle: sub == null ? null : Text(sub),
+            trailing: on ? const Icon(Icons.check, color: Colors.blue) : null,
+            onTap: () => Navigator.pop(ctx, line),
+          );
+        }
+
+        String relaySub(JkRelay r) {
+          final v = m.verifies[r.id];
+          final p = m.probes[r.id];
+          if (v != null && !v.ok) return v.label;
+          if (p == null) return m.probing ? '测速中…' : jkRegionLabel(r.region);
+          if (!p.ok) return '连不上';
+          return '${jkRegionLabel(r.region)} · ${p.ms} ms'
+              '${v?.ok == true ? ' · 已验证' : ''}';
+        }
+
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+            child: ListView(shrinkWrap: true, children: [
+              const ListTile(
+                  title: Text('连接线路',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text('只对这台电脑生效；远程中切换会自动重连')),
+              tile('', Icons.settings_suggest_outlined, '跟随默认设置',
+                  m.lineLabel('')),
+              tile('direct', Icons.bolt_outlined, '直连优先',
+                  '先试直连（含 IPv6），不通再走最快的中继'),
+              tile('relay', Icons.alt_route, '只走中继（自动选最快）', null),
+              for (final r in m.relays.where((r) => r.enabled))
+                tile('r:${r.id}', Icons.dns_outlined, '指定中继：${r.name}',
+                    relaySub(r)),
+            ]),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// What happened while connecting to [peerId] (from the connection code).
+String jkTraceOf(String peerId) =>
+    bind.mainGetOptionSync(key: 'jk-trace-$peerId');

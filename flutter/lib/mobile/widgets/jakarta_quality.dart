@@ -78,6 +78,31 @@ class _JkQualityBadgeState extends State<JkQualityBadge> {
 
   int? get _delay => _delays.isEmpty ? null : _delays.last;
 
+  /// How this connection was made, step by step (from the connection code).
+  List<Widget> _trace() {
+    final t = jkTraceOf(widget.ffi.id).trim();
+    if (t.isEmpty) return [];
+    return [
+      const SizedBox(height: 4),
+      Text('连接过程', style: _small.copyWith(color: Colors.white60)),
+      for (final line in t.split('\n'))
+        Padding(
+          padding: const EdgeInsets.only(left: 4, top: 1),
+          child: Text('· $line',
+              style: _small.copyWith(
+                  color: line.contains('失败') ? Colors.orangeAccent : Colors.white70)),
+        ),
+    ];
+  }
+
+  Future<void> _switchLine() async {
+    final line = await jkPickLine(context, widget.ffi.id);
+    if (line == null) return;
+    _relay = null;
+    _relayProbe = null;
+    await JkRelayManager.instance.switchLine(widget.ffi, line);
+  }
+
   int get _jitter {
     if (_delays.length < 2) return 0;
     var sum = 0;
@@ -171,7 +196,7 @@ class _JkQualityBadgeState extends State<JkQualityBadge> {
     final loss = _loss;
     final rp = _relayProbe;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 220),
+      constraints: const BoxConstraints(maxWidth: 250),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -211,6 +236,21 @@ class _JkQualityBadgeState extends State<JkQualityBadge> {
           _row('速度', q.speed ?? '--'),
           _row('目标码率', q.targetBitrate == null ? '--' : '${q.targetBitrate} kb'),
           _row('编码', '${q.codecFormat ?? '--'}  ${q.chroma ?? ''}'),
+          _row('线路设置',
+              JkRelayManager.instance.lineLabel(JkRelayManager.lineOf(widget.ffi.id))),
+          ..._trace(),
+          const SizedBox(height: 4),
+          InkWell(
+            onTap: _switchLine,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                  border: Border.all(color: Colors.white38),
+                  borderRadius: BorderRadius.circular(6)),
+              child: Text('切换线路（直连 / 中继）',
+                  style: _small.copyWith(color: Colors.lightBlueAccent)),
+            ),
+          ),
         ],
       ),
     );

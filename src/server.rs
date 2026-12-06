@@ -320,13 +320,18 @@ async fn create_relay_connection_(
     ipv4: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
+    // Jakarta: the controlling side may name a relay with its own key.
+    let (relay_server, relay_key) = crate::jk_split_relay(&relay_server);
     let mut stream = socket_client::connect_tcp(
         socket_client::ipv4_to_ipv6(crate::check_port(relay_server, RELAY_PORT), ipv4),
         CONNECT_TIMEOUT,
     )
     .await?;
     let mut msg_out = RendezvousMessage::new();
-    let licence_key = crate::get_key(true).await;
+    let licence_key = match relay_key {
+        Some(k) => k,
+        None => crate::get_key(true).await,
+    };
     msg_out.set_request_relay(RequestRelay {
         licence_key,
         uuid,
